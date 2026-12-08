@@ -207,16 +207,123 @@
         modal.querySelector('#reqReject').onclick = () => review('rejected');
     }
 
+    // ───────────── الأعمال اليومية للموظف ─────────────
+    const DW_STATUS = {
+        assigned: { label: 'مسند', badge: 'info', color: '#2563eb' },
+        accepted: { label: 'وافق عليه الموظف', badge: 'info', color: '#0891b2' },
+        in_progress: { label: 'قيد التنفيذ', badge: 'warning', color: '#d97706' },
+        completed: { label: 'بانتظار المراجعة', badge: 'purple', color: '#7c3aed' },
+        approved: { label: 'مقبول', badge: 'success', color: '#16a34a' },
+        rejected: { label: 'مرفوض', badge: 'danger', color: '#dc2626' },
+        cancelled: { label: 'ملغى', badge: '', color: '#64748b' }
+    };
+    const DW_OPEN = ['assigned', 'accepted', 'in_progress'];
+    const dwLabel = work => DW_STATUS[work.status] || DW_STATUS.assigned;
+    const dwOverdue = work => DW_OPEN.includes(work.status) && work.dueDate && dayDiff(work.dueDate) < 0;
+    const dwMe = () => (A.state.user || {}).employeeId || '';
+    const dwIsMine = work => !!dwMe() && work.employeeId === dwMe();
+    const dwCanManage = () => A.can('tasks', 'add') || A.can('tasks', 'edit');
+    const dwCanReview = () => A.can('tasks', 'edit');
+
+    function dayDiff(day) {
+        const due = new Date(String(day).slice(0, 10) + 'T00:00:00');
+        return Math.round((due - new Date(A.today() + 'T00:00:00')) / 86400000);
+    }
+
+    function dwForm(work) {
+        const today = A.today();
+        A.formModal({
+            title: work ? `تعديل العمل اليومي — ${work.title}` : 'إسناد عمل يومي لموظف',
+            size: 'lg',
+            fields: [
+                { type: 'section', label: 'العمل المكلف به', icon: 'check' },
+                { key: 'title', label: 'عنوان العمل', required: true, full: true },
+                { key: 'description', label: 'التفاصيل والمطلوب تنفيذه', type: 'textarea', full: true, rows: 3 },
+                { key: 'employeeId', label: 'الموظف المسند إليه', type: 'select', options: A.options.employees(), required: true },
+                { key: 'priority', label: 'الأولوية', type: 'select', default: 'normal', options: Object.keys(PRIORITY).map(k => ({ value: k, label: PRIORITY[k] })) },
+                { type: 'section', label: 'التوقيت', icon: 'clock' },
+                { key: 'workDate', label: 'تاريخ العمل', type: 'date', required: true, default: today },
+                { key: 'dueDate', label: 'تاريخ الاستحقاق', type: 'date', required: true, default: today },
+                { key: 'dueTime', label: 'وقت الاستحقاق', type: 'time', default: '17:00' },
+                { key: 'expectedHours', label: 'الساعات المتوقعة', type: 'number', step: '0.5', min: 0 },
+                { key: 'requiresAcceptance', label: 'إلزام الموظف بالموافقة قبل التنفيذ', type: 'checkbox', default: true },
+                { key: 'notes', label: 'ملاحظات للموظف', type: 'textarea', full: true, rows: 2 }
+            ],
+            values: { status: 'assigned', requiresAcceptance: true, workDate: today, dueDate: today, ...(work || {}) },
+            submitLabel: work ? 'حفظ التعديلات' : 'إسناد العمل',
+            onSubmit: async data => {
+                if (work) await A.put('/daily-works/' + work.id, data);
+                else await A.post('/daily-works', data);
+                A.closeModal();
+                A.toast(work ? 'تم حفظ العمل اليومي' : 'تم إسناد العمل اليومي وإشعار الموظف');
+                await A.refresh();
+            }
+        });
+    }
+
+    // نافذة العمل اليومي — يستخدمها المدير من تاب الأعمال اليومية والموظف من خدمته الذاتية
+    A.dailyWorkModal = (work, onDone) => {
+        const mine = dwIsMine(work);
+        const manager = dwCanReview();
+        const open = DW_OPEN.includes(work.status);
+        const canAct = open && (mine || manager);
+        const canAccept = mine && open && work.status === 'assigned' && work.requiresAcceptance !== false;
+        const modal = A.rawModal({
+            title: `العمل اليومي — ${work.title}`,
+            size: 'lg',
+            body: `<div class="grid grid-2" style="gap:12px">
+                    <div class="stat-line"><span>الموظف</span><strong>${h(work.employeeName || A.employeeName(work.employeeId))}</strong></div>
+                    <div class="stat-line"><span>مسند من</span><strong>${h(work.assignedBy || '—')}</strong></div>
+                    <div class="stat-line"><span>تاريخ العمل</span><strong>${A.date(work.workDate)}</strong></div>
+                    <div class="stat-line"><span>الاستحقاق</span><strong>${A.date(work.dueDate)} ${h(work.dueTime || '')}</strong></div>
+                    <div class="stat-line"><span>الأولوية</span><strong>${h(PRIORITY[work.priority] || '—')}</strong></div>
+                    <div class="stat-line"><span>الحالة</span><strong>${h(dwLabel(work).label)}</strong></div>
+                    <div class="stat-line"><span>موافقة الموظف</span><strong>${work.acceptedAt ? A.dateTime(work.acceptedAt) : 'لم يوافق بعد'}</strong></div>
+                    <div class="stat-line"><span>تاريخ الإنجاز</span><strong>${work.completedAt ? A.dateTime(work.completedAt) : '—'}</strong></div>
+                </div>
+                ${work.description ? `<div class="alert mt">${A.icon('file')}<div>${h(work.description)}</div></div>` : ''}
+                ${work.notes ? `<div class="alert mt">${A.icon('alert')}<div>${h(work.notes)}</div></div>` : ''}
+                ${work.employeeNote ? `<div class="alert mt">${A.icon('checkCircle')}<div>ملاحظة الموظف: ${h(work.employeeNote)}</div></div>` : ''}
+                ${work.managerNote ? `<div class="alert mt">${A.icon('check')}<div>رد المدير: ${h(work.managerNote)}</div></div>` : ''}
+                ${canAct ? `<div class="form-grid mt">
+                    <div class="field"><label>نسبة الإنجاز (%)</label><input type="number" id="dwProgress" min="0" max="100" step="5" value="${A.num(work.progress)}"></div>
+                    <div class="field"><label>ملاحظة / رد (تظهر للطرف الآخر)</label><input id="dwNote" value="${h(work.employeeNote || work.managerNote || '')}"></div>
+                </div>` : ''}`,
+            footer: `${canAccept ? `<button class="btn" id="dwAccept">${A.icon('check')} موافقة على العمل</button>` : ''}
+                     ${canAct ? `<button class="btn" id="dwSaveProgress">${A.icon('chart')} حفظ التقدم</button>` : ''}
+                     ${canAct ? `<button class="btn btn-primary" id="dwComplete">${A.icon('checkCircle')} تم إنجاز العمل</button>` : ''}
+                     ${manager && work.status === 'completed' ? `<button class="btn btn-primary" id="dwApprove">${A.icon('check')} اعتماد</button><button class="btn btn-danger" id="dwReject">${A.icon('x')} رفض</button>` : ''}
+                     <button class="btn" data-close>إغلاق</button>`
+        });
+        const noteEl = modal.querySelector('#dwNote');
+        const finish = async (call, message) => {
+            try {
+                const res = await call();
+                modal.close();
+                A.toast(res.message || message);
+                if (onDone) onDone(); else await A.refresh();
+            } catch (err) { A.toast(err.message, 'error'); }
+        };
+        const progressEl = modal.querySelector('#dwProgress');
+        const bind = (id, call) => { const btn = modal.querySelector('#' + id); if (btn) btn.onclick = call; };
+        bind('dwAccept', () => finish(() => A.post(`/daily-works/${work.id}/accept`, {}), 'تم تسجيل موافقتك'));
+        bind('dwSaveProgress', () => finish(() => A.post(`/daily-works/${work.id}/progress`, { progress: A.num(progressEl.value), note: noteEl.value }), 'تم حفظ التقدم'));
+        bind('dwComplete', () => finish(() => A.post(`/daily-works/${work.id}/complete`, { note: noteEl ? noteEl.value : '' }), 'تم إرسال الإنجاز'));
+        bind('dwApprove', () => finish(() => A.post(`/daily-works/${work.id}/review`, { status: 'approved', note: noteEl ? noteEl.value : '' }), 'تم اعتماد العمل'));
+        bind('dwReject', () => finish(() => A.post(`/daily-works/${work.id}/review`, { status: 'rejected', note: noteEl ? noteEl.value : '' }), 'تم رفض العمل'));
+    };
+
     // ───────────── الوحدة ─────────────
     A.registerModule('tasks', {
         render: async view => {
             view.innerHTML = `<div class="card">
-                ${tabsBar([{ id: 'tasks', label: 'المهام' }, { id: 'requests', label: 'طلبات الموظفين' }], 'tasks')}
+                ${tabsBar([{ id: 'tasks', label: 'المهام' }, { id: 'daily', label: 'الأعمال اليومية' }, { id: 'requests', label: 'طلبات الموظفين' }], 'tasks')}
                 <div class="tab-pane" id="tasksPane"></div>
             </div>`;
             const pane = document.getElementById('tasksPane');
             const taskFilters = { search: '', status: '', priority: '', employeeId: '', branchId: '', overdue: false };
             const reqFilters = { search: '', type: '', status: '', employeeId: '' };
+            const dwFilters = { search: '', status: '', employeeId: '', range: 'month' };
 
             const renderTasks = () => {
                 const all = (A.state.data.tasks || []).slice();
@@ -401,9 +508,117 @@
                 A.bindActions({ reqView: id => requestReviewModal(all.find(r => r.id === id), renderRequests) });
             };
 
+            const rangeOf = range => {
+                const today = A.today();
+                const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                if (range === 'today') return { from: today, to: today };
+                if (range === 'week') { const d = new Date(today + 'T00:00:00'); d.setDate(d.getDate() - 6); return { from: iso(d), to: today }; }
+                if (range === 'month') return { from: A.monthStart(), to: today };
+                return { from: '', to: '' };
+            };
+
+            const renderDailyWorks = () => {
+                const { from, to } = rangeOf(dwFilters.range);
+                const all = (A.state.data.dailyWorks || []).slice();
+                const inRange = w => { const day = String(w.workDate || '').slice(0, 10); return (!from || day >= from) && (!to || day <= to); };
+                const rows = all.filter(w => {
+                    if (!inRange(w)) return false;
+                    if (dwFilters.status && w.status !== dwFilters.status) return false;
+                    if (dwFilters.employeeId && w.employeeId !== dwFilters.employeeId) return false;
+                    if (dwFilters.search) {
+                        const q = dwFilters.search.toLowerCase();
+                        if (!`${w.title || ''} ${w.description || ''} ${w.employeeName || ''} ${w.assignedBy || ''}`.toLowerCase().includes(q)) return false;
+                    }
+                    return true;
+                }).sort((a, b) => String(b.workDate || '').localeCompare(String(a.workDate || '')));
+                const count = status => all.filter(w => inRange(w) && w.status === status).length;
+                const openRows = all.filter(w => inRange(w) && DW_OPEN.includes(w.status));
+                const chip = (key, label) => `<button class="btn btn-sm ${dwFilters.range === key ? 'btn-primary' : ''}" data-drange="${key}">${h(label)}</button>`;
+                const inRangeAll = all.filter(inRange).length;
+                pane.innerHTML = `
+                    <div class="grid grid-4" style="margin-bottom:16px">
+                        <div class="kpi"><div class="kpi-top"><span>مفتوحة</span>${A.icon('list')}</div><div class="kpi-value">${A.numFmt(openRows.length)}</div><div class="kpi-sub">مسندة أو قيد التنفيذ</div></div>
+                        <div class="kpi info"><div class="kpi-top"><span>بانتظار المراجعة</span>${A.icon('clock')}</div><div class="kpi-value">${A.numFmt(count('completed'))}</div><div class="kpi-sub">أنجزها الموظف</div></div>
+                        <div class="kpi"><div class="kpi-top"><span>مقبولة</span>${A.icon('checkCircle')}</div><div class="kpi-value">${A.numFmt(count('approved'))}</div><div class="kpi-sub">اعتمدها المدير</div></div>
+                        <div class="kpi warn"><div class="kpi-top"><span>متأخرة</span>${A.icon('alert')}</div><div class="kpi-value">${A.numFmt(openRows.filter(dwOverdue).length)}</div><div class="kpi-sub">تجاوزت الاستحقاق</div></div>
+                    </div>
+                    <div class="toolbar" style="padding:0 0 14px;border:0;flex-wrap:wrap">
+                        <span class="row" style="gap:6px">${chip('today', 'اليوم')}${chip('week', 'آخر 7 أيام')}${chip('month', 'هذا الشهر')}${chip('all', 'الكل')}</span>
+                        <input class="search" id="dwSearch" placeholder="بحث في الأعمال" value="${h(dwFilters.search)}">
+                        <select id="dwStatus"><option value="">كل الحالات</option>${Object.keys(DW_STATUS).map(k => `<option value="${k}" ${dwFilters.status === k ? 'selected' : ''}>${h(DW_STATUS[k].label)}</option>`).join('')}</select>
+                        <select id="dwEmployee"><option value="">كل الموظفين</option>${A.options.employees().map(o => `<option value="${h(o.value)}" ${dwFilters.employeeId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                        <span class="grow"></span>
+                        <button class="btn" id="dwPrint">${A.icon('print')} طباعة</button>
+                        ${dwCanManage() ? `<button class="btn btn-primary" id="dwAdd">${A.icon('plus')} إسناد عمل</button>` : ''}
+                    </div>
+                    <div class="small muted" style="margin-bottom:8px">${A.numFmt(rows.length)} عمل من أصل ${A.numFmt(inRangeAll)} في الفترة المحددة</div>
+                    ${A.table({
+                        columns: [
+                            { key: 'workDate', label: 'التاريخ', render: w => A.date(w.workDate) },
+                            { key: 'title', label: 'العمل', render: w => `<div><strong>${h(w.title)}</strong><div class="small muted">${h(w.description ? String(w.description).slice(0, 70) : '')}</div></div>` },
+                            { key: 'employeeId', label: 'الموظف', render: w => h(w.employeeName || A.employeeName(w.employeeId)) },
+                            { key: 'dueDate', label: 'الاستحقاق', render: w => { const diff = dayDiff(w.dueDate); const late = dwOverdue(w); return `<div>${A.date(w.dueDate)} ${h(w.dueTime || '')}<div class="small ${late ? 'text-danger' : 'muted'}">${!w.dueDate ? '—' : late ? `متأخر ${Math.abs(diff)} يوم` : diff === 0 ? 'يستحق اليوم' : `متبقٍ ${diff} يوم`}</div></div>`; } },
+                            { key: 'priority', label: 'الأولوية', render: w => A.badge(PRIORITY_BADGE[w.priority] || '', PRIORITY[w.priority] || '—') },
+                            { key: 'progress', label: 'الإنجاز', render: w => progressBar(w.progress, dwLabel(w).color) },
+                            { key: 'status', label: 'الحالة', render: w => A.badge(dwLabel(w).badge, dwLabel(w).label) },
+                            { key: 'acceptedAt', label: 'الموافقة', render: w => w.acceptedAt ? A.badge('success', 'موافق') : A.badge('', 'بانتظار') }
+                        ],
+                        rows,
+                        actions: w => [
+                            { title: 'عرض ومتابعة', icon: 'eye', action: 'dwView' },
+                            ...(dwCanManage() && DW_OPEN.includes(w.status) ? [{ title: 'تعديل', icon: 'edit', action: 'dwEdit' }] : []),
+                            ...(dwCanManage() ? [{ title: 'حذف', icon: 'trash', action: 'dwDel', class: 'btn-danger' }] : [])
+                        ],
+                        empty: 'لا توجد أعمال يومية في الفترة المحددة'
+                    })}`;
+                const apply = () => {
+                    dwFilters.search = document.getElementById('dwSearch').value;
+                    dwFilters.status = document.getElementById('dwStatus').value;
+                    dwFilters.employeeId = document.getElementById('dwEmployee').value;
+                    renderDailyWorks();
+                };
+                document.getElementById('dwSearch').oninput = () => { clearTimeout(view._dw); view._dw = setTimeout(apply, 250); };
+                ['dwStatus', 'dwEmployee'].forEach(id => { document.getElementById(id).onchange = apply; });
+                pane.querySelectorAll('[data-drange]').forEach(btn => btn.onclick = () => { dwFilters.range = btn.dataset.drange; renderDailyWorks(); });
+                const addBtn = document.getElementById('dwAdd');
+                if (addBtn) addBtn.onclick = () => dwForm(null);
+                document.getElementById('dwPrint').onclick = () => A.printTable({
+                    title: 'الأعمال اليومية للموظفين', subtitle: `${rows.length} عمل`,
+                    filters: [
+                        from ? { label: 'من', value: A.date(from) } : null,
+                        to ? { label: 'إلى', value: A.date(to) } : null,
+                        dwFilters.status ? { label: 'الحالة', value: dwLabel({ status: dwFilters.status }).label } : null,
+                        dwFilters.employeeId ? { label: 'الموظف', value: A.employeeName(dwFilters.employeeId) } : null,
+                        dwFilters.search ? { label: 'بحث', value: dwFilters.search } : null
+                    ].filter(Boolean),
+                    columns: [
+                        { label: 'التاريخ', render: w => A.date(w.workDate) },
+                        { label: 'الموظف', render: w => h(w.employeeName || A.employeeName(w.employeeId)) },
+                        { label: 'العمل', render: w => h(w.title) },
+                        { label: 'مسند من', render: w => h(w.assignedBy || '') },
+                        { label: 'الاستحقاق', render: w => `${A.date(w.dueDate)} ${h(w.dueTime || '')}` },
+                        { label: 'الإنجاز', render: w => A.numFmt(w.progress) + '%' },
+                        { label: 'الحالة', render: w => h(dwLabel(w).label) },
+                        { label: 'ملاحظة المدير', render: w => h(w.managerNote || '') }
+                    ],
+                    rows, landscape: true
+                });
+                A.bindActions({
+                    dwView: id => A.dailyWorkModal(rows.find(w => w.id === id) || {}, renderDailyWorks),
+                    dwEdit: id => dwForm(rows.find(w => w.id === id)),
+                    dwDel: async id => {
+                        if (!(await A.confirm({ title: 'حذف عمل يومي', message: 'هل تريد حذف هذا العمل اليومي نهائيًا؟', danger: true, confirmLabel: 'حذف' }))) return;
+                        try { await A.del('/daily-works/' + id); A.toast('تم حذف العمل اليومي'); await A.refresh(); }
+                        catch (err) { A.toast(err.message, 'error'); }
+                    }
+                });
+            };
+
             bindTabs(view, 'tasks', id => {
                 view.querySelectorAll('[data-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === id));
-                if (id === 'requests') renderRequests(); else renderTasks();
+                if (id === 'requests') renderRequests();
+                else if (id === 'daily') renderDailyWorks();
+                else renderTasks();
             });
         }
     });

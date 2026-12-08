@@ -1,6 +1,7 @@
 """محرك الموارد البشرية — منقول من hrpro/src/hr-engine.js."""
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime
 
@@ -16,6 +17,60 @@ LEAVE_STATUS_LABELS = {
 }
 
 CORRECTION_TYPES = ["present", "late", "half_day", "absent", "leave", "remote"]
+
+# طرق تأكيد الحضور المتاحة لكل موظف (device = بصمة الجهاز الافتراضية)
+CONFIRM_MODES = ("device", "both", "self", "none")
+
+
+def employee_confirm_mode(employee):
+	"""طريقة تأكيد الحضور المضبوطة على الموظف نفسه (device/both/self/none)."""
+	mode = str((employee or {}).get("attendanceConfirmMode") or "").strip().lower()
+	return mode if mode in CONFIRM_MODES else "device"
+
+
+def employee_confirm_required(employee):
+	"""هل يُلزم الموظف ببصمة التأكيد؟ (خيار «هل للموظف بصمة تأكيد» في ملفه).
+
+	عند إلغائه لا يُطالب الموظف ببصمة التأكيد ولو كانت فترة دوامه تتطلبها،
+	ولا تُحتسب بصمته ناقصة بسببها، مع بقاء إلزام بصمة الدخول والخروج.
+	"""
+	return (employee or {}).get("confirmPunchRequired") is not False
+
+
+def period_confirm_mode(employee, period):
+	"""طريقة تأكيد الحضور الفعلية لفترة دوام واحدة.
+
+	إعداد الموظف (both/self/none) يتقدّم على إعداد الفترة. أمّا الموظف على بصمة
+	الجهاز فإذا أُلغي «تأكيد الحضور مطلوب لهذه الفترة» تصبح هذه الفترة «بدون
+	تأكيد» وحدها: لا تُطالب ببصمة دخول/خروج ولا تُحتسب بصمتها الناقصة، بينما تبقى
+	الفترات الأخرى مطالِبة ببصمتها.
+	"""
+	mode = employee_confirm_mode(employee)
+	if mode != "device":
+		return mode
+	return "device" if (period or {}).get("confirmRequired", True) else "none"
+
+
+def confirmation_mode(employee, info=None):
+	"""طريقة تأكيد الحضور الفعلية للموظف على مستوى اليوم.
+
+	إعداد الموظف يتقدّم على إعداد الدوام: 
+		device  = بصمة جهاز البصمة (الأصل)
+		both    = تُقبل بصمة الجهاز أو تأكيد النظام/الجوال
+		self    = تأكيد من النظام/الجوال فقط
+		none    = بدون تأكيد — حضور إداري لا يُحتسب غيابًا
+	وإذا عطّلت كل فترات الدوام التأكيد يُعامل الموظف كحضور إداري.
+	"""
+	mode = employee_confirm_mode(employee)
+	if mode == "device" and info and not any(p.get("confirmRequired", True) for p in info.get("periods") or []):
+		mode = "none"
+	return mode
+
+
+def state_confirm_mode(state, emp_id):
+	"""طريقة تأكيد الحضور لموظف داخل الحالة (مع إعداد فترات دوامه)."""
+	emp = find_employee(state, emp_id)
+	return confirmation_mode(emp, shift_info(find_shift(state, emp)))
 
 
 def _now() -> str:
@@ -48,10 +103,44 @@ def shift_info(shift):
 		end = parse_time_to_minutes(p.get("endTime"))
 		if start is None or end is None:
 			continue
+		entry_end = parse_time_to_minutes(p.get("entryEndTime"))
+		late_allowed = parse_time_to_minutes(p.get("lateAllowedUntil"))
+		exit_start = parse_time_to_minutes(p.get("exitStartTime"))
+		exit_end = parse_time_to_minutes(p.get("exitEndTime"))
+		if entry_end is not None and entry_end < start:
+			entry_end += 1440
+		if late_allowed is not None and late_allowed < start:
+			late_allowed += 1440
+		if exit_start is not None and exit_start < start:
+			exit_start += 1440
+		# نهاية نافذة بصمة الخروج مستقلة عن نهاية الدوام: تُقبل فيها البصمة ولا
+		# يُقاس عليها الانصراف المبكر ولا ساعات الدوام المطلوبة.
+		if exit_end is not None and exit_end < start:
+			exit_end += 1440
+		if exit_start is not None and exit_end is not None and exit_end < exit_start:
+			exit_end += 1440
+		confirm_start = parse_time_to_minutes(p.get("confirmStartTime"))
+		confirm_end = parse_time_to_minutes(p.get("confirmEndTime"))
+		if confirm_start is not None and confirm_start < start:
+			confirm_start += 1440
+		if confirm_end is not None and confirm_end < start:
+			confirm_end += 1440
+		if confirm_start is not None and confirm_end is not None and confirm_end < confirm_start:
+			confirm_end += 1440
+		period_end = end + 1440 if end <= start else end
 		periods.append({
 			"start": start,
-			"end": end + 1440 if end <= start else end,
+			"end": period_end,
+			"matchEnd": max(period_end, exit_end) if exit_end is not None else period_end,
 			"name": p.get("name") or "",
+			"entryEnd": entry_end,
+			"lateAllowed": late_allowed,
+			"exitStart": exit_start,
+			"exitEnd": exit_end,
+			"confirmStart": confirm_start,
+			"confirmEnd": confirm_end,
+			"confirmGrace": None if p.get("confirmGraceMinutes") in (None, "") else num(p.get("confirmGraceMinutes")),
+			"confirmRequired": p.get("confirmRequired") is not False,
 			"graceMinutes": None if p.get("graceMinutes") in (None, "") else num(p.get("graceMinutes")),
 			"earlyGraceMinutes": None if p.get("earlyGraceMinutes") in (None, "") else num(p.get("earlyGraceMinutes")),
 			"absenceAfterMinutes": None if p.get("absenceAfterMinutes") in (None, "") else num(p.get("absenceAfterMinutes")),
@@ -78,9 +167,37 @@ def shift_periods(shift):
 		if start is None or end is None:
 			continue
 		end = end + 1440 if end <= start else end
+		entry_end = parse_time_to_minutes(p.get("entryEndTime"))
+		late_allowed = parse_time_to_minutes(p.get("lateAllowedUntil"))
+		exit_start = parse_time_to_minutes(p.get("exitStartTime"))
+		exit_end = parse_time_to_minutes(p.get("exitEndTime"))
+		if entry_end is not None and entry_end < start:
+			entry_end += 1440
+		if late_allowed is not None and late_allowed < start:
+			late_allowed += 1440
+		if exit_start is not None and exit_start < start:
+			exit_start += 1440
+		if exit_end is not None and exit_end < start:
+			exit_end += 1440
+		if exit_start is not None and exit_end is not None and exit_end < exit_start:
+			exit_end += 1440
+		confirm_start = parse_time_to_minutes(p.get("confirmStartTime"))
+		confirm_end = parse_time_to_minutes(p.get("confirmEndTime"))
+		if confirm_start is not None and confirm_start < start:
+			confirm_start += 1440
+		if confirm_end is not None and confirm_end < start:
+			confirm_end += 1440
+		if confirm_start is not None and confirm_end is not None and confirm_end < confirm_start:
+			confirm_end += 1440
 		periods.append({
 			"name": p.get("name") or "فترة",
 			"start": start, "end": end,
+			"matchEnd": max(end, exit_end) if exit_end is not None else end,
+			"entryEnd": entry_end, "lateAllowed": late_allowed, "exitStart": exit_start,
+			"exitEnd": exit_end,
+			"confirmStart": confirm_start, "confirmEnd": confirm_end,
+			"confirmGrace": None if p.get("confirmGraceMinutes") in (None, "") else num(p.get("confirmGraceMinutes")),
+			"confirmRequired": p.get("confirmRequired") is not False,
 			"graceMinutes": None if p.get("graceMinutes") in (None, "") else num(p.get("graceMinutes")),
 			"earlyGraceMinutes": None if p.get("earlyGraceMinutes") in (None, "") else num(p.get("earlyGraceMinutes")),
 		})
@@ -118,7 +235,7 @@ def _period_match(times, start, end):
 	return sorted(matched)
 
 
-def period_slots(state, shift, times):
+def period_slots(state, shift, times, employee=None):
 	"""توزيع بصمات اليوم على فترات الدوام: دخول/خروج/تأخير/انصراف مبكر."""
 	settings = settings_grace(state)
 	periods = shift_periods(shift)
@@ -126,24 +243,206 @@ def period_slots(state, shift, times):
 	for index, period in enumerate(periods):
 		grace = period["graceMinutes"] if period["graceMinutes"] is not None else settings["grace"]
 		early_grace = period["earlyGraceMinutes"] if period["earlyGraceMinutes"] is not None else settings["earlyGrace"]
-		matched = _period_match(times or [], period["start"], period["end"])
+		matched = _period_match(times or [], period["start"], period.get("matchEnd") or period["end"])
 		if not matched and len(periods) == 1 and times:
 			# دوام واحد فقط: نستخدم بصمات اليوم كاملة حتى لو كانت خارج نافذة الفترة
 			matched = sorted(set(times))
 		slot = {"name": period["name"], "startTime": _hhmm(period["start"] % 1440),
 		        "endTime": _hhmm(period["end"] % 1440), "in": "", "out": "",
-		        "lateMinutes": 0, "earlyMinutes": 0, "punches": len(matched)}
-		if matched:
-			first, last = matched[0], matched[-1]
+		        "lateMinutes": 0, "earlyMinutes": 0, "punches": len(matched),
+		        "confirmIn": "", "confirmLate": 0, "missingConfirm": False, "absent": False}
+		if period.get("entryEnd") is not None:
+			slot["entryEndTime"] = _hhmm(period["entryEnd"] % 1440)
+		if period.get("lateAllowed") is not None:
+			slot["lateAllowedUntil"] = _hhmm(period["lateAllowed"] % 1440)
+		if period.get("exitStart") is not None:
+			slot["exitStartTime"] = _hhmm(period["exitStart"] % 1440)
+		if period.get("exitEnd") is not None:
+			slot["exitEndTime"] = _hhmm(period["exitEnd"] % 1440)
+		if period.get("confirmStart") is not None and period.get("confirmEnd") is not None:
+			slot["confirmStartTime"] = _hhmm(period["confirmStart"] % 1440)
+			slot["confirmEndTime"] = _hhmm(period["confirmEnd"] % 1440)
+		# بصمة التأكيد نافذتها الخاصة، ولا تُحسب بصمة دخول أو خروج — ويلزمها
+		# أن يكون الموظف نفسه ملزمًا ببصمة التأكيد في ملفه
+		confirm_mode = period_confirm_mode(employee, period)
+		confirm_required = confirm_mode != "none" and employee_confirm_required(employee)
+		confirm_punch, confirm_late = _confirm_punch(period, matched) if confirm_required else (None, 0)
+		work = [t for t in matched if t != confirm_punch] if (confirm_punch is not None and period.get("confirmStart") is not None) else list(matched)
+		if confirm_punch is not None:
+			slot["confirmIn"] = _hhmm(confirm_punch % 1440)
+			slot["confirmLate"] = confirm_late
+		if work:
+			first, last = work[0], work[-1]
 			slot["in"] = _hhmm(first % 1440)
-			if len(matched) > 1:
+			if len(work) > 1:
 				slot["out"] = _hhmm(last % 1440)
-			if first > period["start"] + grace:
-				slot["lateMinutes"] = int(round(first - period["start"] - grace))
-			if len(matched) > 1 and last < period["end"] - early_grace:
+			# التأخير من نهاية بصمة الدخول حتى نهاية التأخير المسموح به كحد أقصى
+			on_time = period["start"]
+			if period.get("entryEnd") is not None and period["entryEnd"] >= period["start"]:
+				on_time = period["entryEnd"]
+			if period.get("lateAllowed") is not None and period["lateAllowed"] >= on_time:
+				late_boundary = period["lateAllowed"]
+				accept_until = late_boundary + max(0, num(grace))
+			else:
+				late_boundary = max(on_time, period["end"])
+				accept_until = late_boundary
+			slot["lateMinutes"] = int(round(max(0, min(first, late_boundary) - on_time)))
+			slot["absent"] = bool(period.get("confirmRequired", True)) and first > accept_until
+			if len(work) > 1 and last < period["end"] - early_grace:
 				slot["earlyMinutes"] = int(round(period["end"] - early_grace - last))
+			slot["missingConfirm"] = confirm_required and confirm_punch is None
+		if slot["absent"]:
+			# الفترة الغائبة لا تُنتج تأخيرًا أو انصرافًا مبكرًا (منعًا للخصم المزدوج)
+			slot["lateMinutes"] = 0
+			slot["earlyMinutes"] = 0
+			slot["missingConfirm"] = False
+		slot["confirmRequired"] = confirm_required
+		slot["confirmMode"] = confirm_mode
 		slots.append(slot)
 	return slots
+
+
+def period_weights(state, period, required, confirm_required=True):
+	"""أوزان بصمات الفترة كنسبة من حصة الفترة: (دخول، خروج، تأكيد).
+
+	الافتراضي في الدوام ذي الفترتين: 0.38 دخول + 0.38 خروج + 0.24 تأكيد من حصة
+	الفترة (0.5 يوم)، أي 0.19 + 0.19 + 0.12 من اليوم. وإذا كانت الفترة لا تتطلب
+	تأكيدًا — أو كان الموظف غير ملزم ببصمة التأكيد — يُعاد توزيع وزن التأكيد على
+	الدخول والخروج (50% لكل منهما) فلا يُخصم منه شيء لأجلها.
+	"""
+	ps = state.get("payrollSettings") or {}
+	if not required or not confirm_required:
+		return 0.5, 0.5, 0.0
+	w_in = max(0.0, num(ps.get("periodPunchWeightEntry"), 38)) / 100.0
+	w_out = max(0.0, num(ps.get("periodPunchWeightExit"), 38)) / 100.0
+	w_conf = max(0.0, num(ps.get("periodConfirmWeight"), 24)) / 100.0
+	total = w_in + w_out + w_conf
+	if total <= 0:
+		return 0.5, 0.5, 0.0
+	return w_in / total, w_out / total, w_conf / total
+
+
+def _confirm_punch(period, matched):
+	"""بصمة التأكيد داخل نافذتها (وبعدها ضمن السماح) مع دقائق التأخر عن نهايتها.
+
+	إذا لم تُضبط بداية/نهاية بصمة التأكيد في الفترة يُستخدم السلوك القديم: البصمة
+	الثالثة في الفترة هي بصمة التأكيد.
+	"""
+	start, end = period.get("confirmStart"), period.get("confirmEnd")
+	if start is None or end is None:
+		return (matched[2] if len(matched) >= 3 else None), 0
+	if len(matched) < 2:
+		return None, 0
+	grace = max(0, num(period.get("confirmGrace")))
+	# أول بصمة في الفترة هي الدخول، فلا تُعدّ تأكيدًا ولو وقعت داخل نافذة التأكيد
+	pool = [t for t in matched if start <= t <= end + grace and t != matched[0]]
+	if not pool:
+		return None, 0
+	center = (start + end) / 2.0
+	punch = min(pool, key=lambda t: abs(t - center))
+	return punch, int(round(max(0, punch - end)))
+
+
+def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
+	"""احتساب بصمات اليوم وتوزيعها على فترات الدوام، فترة فترة.
+
+	يُعيد لكل فترة: بصمة الدخول والخروج، دقائق العمل، التأخير، الانصراف المبكر،
+	طريقة تأكيدها (mode)، وهل بصمتها ناقصة (missingEntry/missingExit)، وهل غاب
+	الموظف عن الفترة (absent)، وحصتها من اليوم (portion) مع وزن بصماتها.
+
+	حدود التأخير في كل فترة:
+		نهاية بصمة الدخول (entryEnd، وإلا بداية الفترة) = حد الحضور في الوقت.
+		نهاية التأخير المسموح به (lateAllowed) = أقصى وقت يُحتسب داخله التأخير.
+		سماح التأخير (graceMinutes) يُضاف بعد نهاية التأخير المسموح به فقط؛ وبعد
+		انتهائه يُعدّ الموظف غائبًا عن هذه الفترة وتُطبّق عليه أحكام الغياب.
+		ودقائق التأخير = من نهاية بصمة الدخول حتى نهاية التأخير المسموح به.
+
+	قاعدة الساعات عند انعدام بصمة الخروج:
+		الفترة التي عليها بصمة دخول تُحتسب من وقت الدخول حتى نهاية تلك الفترة
+		فقط، ولا تُضاف إليها ساعات الفترات الأخرى التي لا بصمة فيها.
+		والفترة «بدون تأكيد» لا يُطالب فيها بالخروج، وتُحتسب بنفس القاعدة.
+	"""
+	periods = (info or {}).get("periods") or []
+	times = sorted({int(t) % 1440 for t in (punches or [])})
+	rows = []
+	share = 1.0 / len(periods) if periods else 1.0
+	for period in periods:
+		mode = period_confirm_mode(employee, period)
+		required = mode != "none"
+		confirm_required = required and employee_confirm_required(employee)
+		matched = _period_match(times, period["start"], period.get("matchEnd") or period["end"])
+		if not matched and len(periods) == 1 and times:
+			matched = list(times)
+		on_time = period["start"]
+		if period.get("entryEnd") is not None and period["entryEnd"] >= period["start"]:
+			on_time = period["entryEnd"]
+		grace = period["graceMinutes"] if period.get("graceMinutes") is not None else grace_min
+		grace = max(0, num(grace))
+		if period.get("lateAllowed") is not None and period["lateAllowed"] >= on_time:
+			late_boundary = period["lateAllowed"]
+			accept_until = late_boundary + grace
+		elif period.get("absenceAfterMinutes"):
+			late_boundary = on_time + num(period["absenceAfterMinutes"])
+			accept_until = late_boundary
+		else:
+			# لا حد غياب مضبوط: يُقبل الدخول حتى نهاية الفترة دون اعتباره غيابًا
+			late_boundary = max(on_time, period["end"])
+			accept_until = late_boundary
+		w_in, w_out, w_conf = period_weights(state, period, required, confirm_required)
+		# بصمة التأكيد: نافذة مستقلة (بداية/نهاية/سماح) ولا تُحسب بصمة دخول أو خروج
+		confirm_punch, confirm_late = _confirm_punch(period, matched) if confirm_required else (None, 0)
+		explicit_confirm = period.get("confirmStart") is not None and period.get("confirmEnd") is not None
+		work = [t for t in matched if t != confirm_punch] if (confirm_punch is not None and explicit_confirm) else list(matched)
+		row = {
+			"name": period.get("name") or "", "mode": mode, "required": required,
+			"start": period["start"], "end": period["end"],
+			"in": work[0] if work else None,
+			"out": work[-1] if len(work) > 1 else None,
+			"worked": 0, "late": 0, "early": 0,
+			"onTime": on_time, "lateBoundary": late_boundary, "acceptUntil": accept_until,
+			"portion": 0.0, "absent": False,
+			"missingEntry": False, "missingExit": False,
+			"confirm": confirm_punch, "confirmLate": confirm_late, "missingConfirm": False,
+		}
+		factor = 0.0
+		if row["in"] is not None:
+			# التأخير يُقاس من نهاية بصمة الدخول حتى نهاية التأخير المسموح به كحد أقصى
+			row["late"] = int(round(max(0, min(row["in"], late_boundary) - on_time)))
+			factor += w_in
+			if required and row["in"] > accept_until:
+				row["absent"] = True
+				factor = 0.0
+			if row["out"] is not None:
+				row["worked"] = max(0, row["out"] - row["in"])
+				if row["out"] < period["end"] - early_grace:
+					row["early"] = int(round(period["end"] - early_grace - row["out"]))
+				if not row["absent"]:
+					factor += w_out
+			elif required:
+				row["missingExit"] = True
+			else:
+				row["worked"] = max(0, period["end"] - row["in"])
+		elif required:
+			row["missingEntry"] = True
+		# وزن بصمة التأكيد كاملًا داخل نافذتها، وينقص بتناسب التأخر داخل السماح،
+		# ويسقط كاملًا إذا لم تُسجَّل بعد انتهاء سماح نهاية بصمة التأكيد.
+		if confirm_required and row["in"] is not None and not row["absent"]:
+			if confirm_punch is None:
+				row["missingConfirm"] = True
+			else:
+				cgrace = max(0, num(period.get("confirmGrace")))
+				keep = max(0.0, 1.0 - (confirm_late / float(cgrace))) if (cgrace > 0 and confirm_late > 0) else 1.0
+				factor += w_conf * keep
+		if row["absent"]:
+			# منع الخصم المزدوج: الفترة الغائبة تغطيها أحكام الغياب وحدها
+			row["late"] = 0
+			row["early"] = 0
+			row["worked"] = 0
+			row["missingConfirm"] = False
+			factor = 0.0
+		row["portion"] = round2(share * factor)
+		rows.append(row)
+	return rows
 
 
 def attach_shift_periods(state, rows, frm=None, to=None):
@@ -163,7 +462,7 @@ def attach_shift_periods(state, rows, frm=None, to=None):
 		item["shiftId"] = shift_id
 		item["shiftName"] = shift.get("name") or ""
 		times = punch_index.get("%s|%s" % (row.get("empId"), row.get("date")), set())
-		item["shiftPeriods"] = period_slots(state, shift, times)
+		item["shiftPeriods"] = period_slots(state, shift, times, emp)
 		result.append(item)
 	return result
 
@@ -291,9 +590,11 @@ def compute_day(state, employee, day, punch_records, options=None):
 	info = shift_info(find_shift(state, employee))
 	grace_min = info["first"]["graceMinutes"] if info and info["first"]["graceMinutes"] is not None else g["grace"]
 	early_grace = info["last"]["earlyGraceMinutes"] if info and info["last"]["earlyGraceMinutes"] is not None else g["earlyGrace"]
-	absence_after = g["lateAbsence"]
-	if info and info["first"]["absenceAfterMinutes"] and info["first"]["absenceAfterMinutes"] > 0:
-		absence_after = info["first"]["absenceAfterMinutes"]
+	# سماح شخصي للموظف يتجاوز سماح الفترة والدوام
+	emp_grace = (employee or {}).get("attendanceGraceMinutes")
+	if emp_grace not in (None, ""):
+		grace_min = num(emp_grace)
+	confirm_mode = confirmation_mode(employee, info)
 
 	correction = approved_correction_for_date(state, employee["id"], day)
 	leave_request = approved_leave_for_date(state, employee["id"], day)
@@ -326,6 +627,7 @@ def compute_day(state, employee, day, punch_records, options=None):
 		"workedMinutes": 0, "lateMinutes": 0, "earlyMinutes": 0, "overtimeMinutes": 0,
 		"status": "absent", "leaveTypeId": "", "dayPortion": 1, "paid": True,
 		"source": "system", "correctionId": "", "notes": "", "processedAt": _now(),
+		"confirmLateMinutes": 0, "missingConfirmPeriods": 0,
 	}
 
 	if leave_request:
@@ -400,24 +702,63 @@ def compute_day(state, employee, day, punch_records, options=None):
 			return {**base, "status": "future"}
 		if tracking_start and day < tracking_start:
 			return {**base, "status": "not_tracked"}
+		if confirm_mode == "none":
+			return {**base, "status": "present", "source": "manual", "paid": True,
+			        "workedMinutes": info["required"] if info else g["workMinutes"],
+			        "notes": "حضور إداري — لا يتطلب تأكيد بصمة"}
+		if confirm_mode in ("self", "both"):
+			return {**base, "status": "missing_punch", "source": "manual",
+			        "notes": "بانتظار تأكيد الحضور من النظام أو الجوال"}
 		return {**base, "status": "absent", "paid": False}
 
+	# ── بصمات كل فترة على حدة (احترام «تأكيد الحضور مطلوب لهذه الفترة») ──
+	period_rows = period_metrics(state, info, employee, punches, grace_min, early_grace) if info else []
+	all_open = bool(period_rows) and not any(r["required"] for r in period_rows)
+	confirm_late = sum(r.get("confirmLate") or 0 for r in period_rows)
+	confirm_missing = [r for r in period_rows if r["required"] and r.get("missingConfirm")]
+	confirm_info = {"confirmLateMinutes": confirm_late, "missingConfirmPeriods": len(confirm_missing)}
+	confirm_note = ("تأكيد ناقص — %s" % "، ".join(r["name"] or "فترة" for r in confirm_missing)) if confirm_missing else ""
+
+	def earned_portion(rows):
+		"""حصة اليوم المكتسبة من بصمات كل الفترات بأوزان الدخول/الخروج/التأكيد.
+
+		حصة كل فترة = 1 ÷ عدد الفترات، وتُضاف لأوزان بصماتها؛ فدوام من فترتين
+		بأربع بصمات كاملة = 0.5 + 0.5 = يوم كامل، وبصمات التأكيد الناقصة تنقص
+		حصتها وحدها. الحد الأقصى يوم كامل (1).
+		"""
+		if not rows:
+			return 1.0
+		return min(1.0, round2(sum(r["portion"] for r in rows)))
+
+
 	if check_out is None:
+		if all_open or (not period_rows and confirm_mode == "none"):
+			# لا بصمة خروج مطلوبة: تُحتسب كل فترة من الدخول حتى نهاية تلك الفترة فقط
+			# (لا تُضاف ساعات الفترات الأخرى التي لا بصمة فيها).
+			worked = sum(r["worked"] for r in period_rows) if period_rows else g["workMinutes"]
+			return {**base, "status": "present", "source": "manual",
+			        "workedMinutes": worked,
+			        "lateMinutes": sum(r["late"] for r in period_rows),
+			        "dayPortion": earned_portion(period_rows),
+			        **confirm_info,
+			        "notes": "لا يتطلب بصمة انصراف — احتُسبت ساعات الفترة الحاضرة فقط"}
 		return {**base, "status": "missing_punch", "source": "fingerprint", "notes": "لا توجد بصمة انصراف"}
 
-	worked = max(0, check_out - check_in)
-	if info and len(info["periods"]) > 1:
-		break_minutes = 0
-		for i in range(1, len(info["periods"])):
-			break_minutes += max(0, info["periods"][i]["start"] - info["periods"][i - 1]["end"])
-		worked = max(0, worked - break_minutes)
-
-	late_minutes = early_minutes = 0
-	if info:
-		if check_in > info["start"] + grace_min:
-			late_minutes = int(round(check_in - info["start"] - grace_min))
-		if check_out < info["end"] - early_grace:
-			early_minutes = int(round(info["end"] - early_grace - check_out))
+	if period_rows:
+		worked = sum(r["worked"] for r in period_rows)
+		late_minutes = sum(r["late"] for r in period_rows)
+		early_minutes = sum(r["early"] for r in period_rows)
+		# الفترة الغائبة تُحسم بأحكام الغياب، ولا تُعدّ بصمتها ناقصة أيضًا
+		missing_exit = [r for r in period_rows if r["required"] and r["missingExit"] and not r["absent"]]
+		missing_entry = [r for r in period_rows if r["required"] and r["missingEntry"] and not r["absent"]]
+		if missing_exit or missing_entry:
+			return {**base, "status": "missing_punch", "source": "fingerprint",
+			        "workedMinutes": worked, "lateMinutes": late_minutes, "earlyMinutes": early_minutes,
+			        "dayPortion": earned_portion(period_rows), **confirm_info,
+			        "notes": "بصمة ناقصة — %s" % "، ".join(r["name"] or "فترة" for r in missing_exit + missing_entry)}
+	else:
+		worked = max(0, check_out - check_in)
+		late_minutes = early_minutes = 0
 
 	overtime_minutes = 0
 	if num((state.get("payrollSettings") or {}).get("overtimeEnabled"), 1):
@@ -432,21 +773,29 @@ def compute_day(state, employee, day, punch_records, options=None):
 		if extra >= g["overtimeMin"]:
 			overtime_minutes = int(round(extra))
 
-	if absence_after > 0 and late_minutes >= absence_after:
+	# ── الغياب على مستوى الفترة: بعد نهاية التأخير المسموح به + سماح التأخير ──
+	absent_rows = [r for r in period_rows if r["required"] and r["absent"]]
+	if absent_rows:
+		# حصة الغياب = عدد الفترات الغائبة ÷ عدد الفترات، ولا يُضاف إليها تأخير
+		absent_portion = round2(len(absent_rows) / float(len(period_rows) or 1))
 		return {**base, "status": "absent", "workedMinutes": worked, "lateMinutes": late_minutes,
 		        "earlyMinutes": early_minutes, "overtimeMinutes": overtime_minutes, "paid": False,
-		        "source": "fingerprint",
-		        "notes": "تجاوز حد الغياب (%s دقيقة تأخير)" % int(absence_after)}
+		        "dayPortion": absent_portion, "source": "fingerprint", **confirm_info,
+		        "notes": "غياب الفترة — %s (تجاوز نهاية التأخير المسموح به)" % "، ".join(
+		            r["name"] or "فترة" for r in absent_rows)}
 
+	# الساعات المتوقعة = الفترات التي تتطلب تأكيدًا فقط (الفترات «بدون تأكيد» لا تُطالب بها)
+	expected = sum(r["end"] - r["start"] for r in period_rows if r["required"]) if period_rows else (info["required"] if info else 0)
+	portion = earned_portion(period_rows)
 	status = "present"
-	if info and worked < info["required"] * 0.5:
+	if info and not all_open and expected and worked < expected * 0.5:
 		status = "half_day"
 	if late_minutes > 0:
 		status = "late"
 	return {**base, "status": status, "workedMinutes": worked, "lateMinutes": late_minutes,
 	        "earlyMinutes": early_minutes, "overtimeMinutes": overtime_minutes,
-	        "dayPortion": 0.5 if status == "half_day" else 1, "paid": True,
-	        "source": "fingerprint"}
+	        "dayPortion": portion, "paid": True, "source": "fingerprint", **confirm_info,
+	        "notes": confirm_note}
 
 
 def process_attendance(state, options=None):
@@ -520,7 +869,8 @@ def attendance_for(state, frm, to, filters=None):
 
 SUMMARY_KEYS = ("totalDays", "presentDays", "lateDays", "absentDays", "leaveDays", "unpaidLeaveDays",
                 "halfDays", "missingPunchDays", "lateMinutes", "earlyMinutes", "overtimeMinutes",
-                "workingDays", "paidLeaveDays", "convertedLateMinutes", "holidayOrWeekend")
+                "workingDays", "paidLeaveDays", "convertedLateMinutes", "holidayOrWeekend",
+                "absentPortion", "missingPortion", "confirmLateMinutes", "confirmMissingDays")
 
 
 def attendance_summary_for_employee(state, employee_id, frm, to):
@@ -538,16 +888,20 @@ def attendance_summary_for_employee(state, employee_id, frm, to):
 		portion = num(r.get("dayPortion"), 1) or 1
 		if status == "present":
 			summary["presentDays"] += 1
+			summary["missingPortion"] += max(0, 1 - portion)
 		elif status == "late":
 			summary["presentDays"] += 1
 			summary["lateDays"] += 1
+			summary["missingPortion"] += max(0, 1 - portion)
 		elif status == "missing_punch":
 			summary["presentDays"] += 1
 			summary["missingPunchDays"] += 1
+			summary["missingPortion"] += max(0, 1 - portion)
 		elif status == "half_day":
 			summary["halfDays"] += 1
 		elif status == "absent":
 			summary["absentDays"] += 1
+			summary["absentPortion"] += portion
 		elif status == "leave":
 			summary["leaveDays"] += portion
 			leave_type = types.get(r.get("leaveTypeId")) or {}
@@ -555,9 +909,12 @@ def attendance_summary_for_employee(state, employee_id, frm, to):
 				summary["unpaidLeaveDays"] += portion
 			else:
 				summary["paidLeaveDays"] += portion
+		# دقائق التأخير لا تُنتج إلا من الفترات الحاضرة؛ والفترة الغائبة تُصفّرها في compute_day
 		summary["lateMinutes"] += num(r.get("lateMinutes"))
 		summary["earlyMinutes"] += num(r.get("earlyMinutes"))
 		summary["overtimeMinutes"] += num(r.get("overtimeMinutes"))
+		summary["confirmLateMinutes"] += num(r.get("confirmLateMinutes"))
+		summary["confirmMissingDays"] += 1 if num(r.get("missingConfirmPeriods")) > 0 else 0
 		if r.get("convertedToLeave"):
 			summary["convertedLateMinutes"] += num(r.get("lateMinutes")) + num(r.get("earlyMinutes"))
 	return summary
@@ -914,6 +1271,33 @@ def employee_in_period(employee, period):
 	return True
 
 
+def payroll_rates(state, employee, daily_wage=None):
+	"""الأجر اليومي وأجر الدقيقة وأجر الساعة وفق إعدادات الرواتب."""
+	ps = state.get("payrollSettings") or {}
+	work_minutes = num(ps.get("workMinutesPerDay"), 480) or 480
+	if daily_wage is None:
+		daily_wage = num(employee.get("baseSalary")) / 30.0
+	minute_rate = daily_wage / work_minutes if work_minutes else 0
+	return daily_wage, minute_rate, (minute_rate * 60)
+
+
+def late_deduction_amount(state, employee, minutes, minimum=None, daily_wage=None):
+	"""خصم دقائق التأخير/الانصراف المبكر وفق طريقة الخصم والمعامل في إعدادات الرواتب."""
+	ps = state.get("payrollSettings") or {}
+	minutes = num(minutes)
+	if minutes <= 0 or ps.get("lateDeductionMode") == "none":
+		return 0.0
+	if minimum is None:
+		minimum = num(ps.get("lateDeductionMinimumMinutes"), 1)
+	if minutes < minimum:
+		return 0.0
+	_daily, minute_rate, hourly_rate = payroll_rates(state, employee, daily_wage)
+	multiplier = num(ps.get("lateDeductionMultiplier"), 1)
+	if ps.get("lateDeductionMode") == "per_hour_block":
+		return round2(math.ceil(minutes / 60.0) * hourly_rate * multiplier)
+	return round2(minutes * minute_rate * multiplier)
+
+
 def compute_employee_payslip(state, employee, period):
 	ps = state.get("payrollSettings") or {}
 	settings = state.get("settings") or {}
@@ -980,17 +1364,18 @@ def compute_employee_payslip(state, employee, period):
 	manual_additions = sum(num(i.get("amount")) for i in items if i.get("type") == "earning")
 	manual_deductions = sum(num(i.get("amount")) for i in items if i.get("type") != "earning")
 
-	absence_deduction = round2(absent_days * daily_wage * num(ps.get("absenceDeductionDays"), num(settings.get("absentDeductionDays"), 1)))
+	absent_portion = att.get("absentPortion")
+	absent_portion = num(absent_portion) if absent_portion not in (None, "") else absent_days
+	absence_deduction = round2(absent_portion * daily_wage * num(ps.get("absenceDeductionDays"), num(settings.get("absentDeductionDays"), 1)))
 	unpaid_leave_deduction = round2(unpaid_leave_days * daily_wage) if ps.get("unpaidLeaveDeduction") is not False else 0
 	half_day_deduction = round2(half_days * daily_wage * num(ps.get("halfDayDeductionFactor"), 0.5))
-	late_deduction = 0.0
-	if ps.get("lateDeductionMode") != "none" and late_minutes >= num(ps.get("lateDeductionMinimumMinutes"), 1):
-		multiplier = num(ps.get("lateDeductionMultiplier"), 1)
-		if ps.get("lateDeductionMode") == "per_hour_block":
-			late_deduction = round2(__import__("math").ceil(late_minutes / 60.0) * hourly_rate * multiplier)
-		else:
-			late_deduction = round2(late_minutes * minute_rate * multiplier)
-	early_deduction = round2(early_minutes * minute_rate * num(ps.get("lateDeductionMultiplier"), 1)) if ps.get("earlyDeductionEnabled") is not False else 0
+	late_deduction = late_deduction_amount(state, employee, late_minutes, daily_wage=daily_wage)
+	early_deduction = late_deduction_amount(state, employee, early_minutes, minimum=0, daily_wage=daily_wage) if ps.get("earlyDeductionEnabled") is not False else 0
+	missing_portion = num(att.get("missingPortion"))
+	missing_punch_deduction = 0.0
+	if ps.get("missingPunchDeductionEnabled") is not False and missing_portion > 0:
+		# الخصم بأوزان الفترات: الجزء الناقص من اليوم (بصمة أو تأكيد) بأجر اليوم
+		missing_punch_deduction = round2(missing_portion * daily_wage * num(ps.get("missingPunchDeductionFactor"), 1))
 
 	gosi_base = num(employee.get("gosiBase")) if num(employee.get("gosiBase")) > 0 else base_salary
 	if num(employee.get("gosiBase")) > 0:
@@ -1052,6 +1437,7 @@ def compute_employee_payslip(state, employee, period):
 
 	gross = round2(basic_earning + total_allowances + incentives_total + overtime_amount + manual_additions)
 	total_deductions = round2(absence_deduction + unpaid_leave_deduction + half_day_deduction + late_deduction + early_deduction
+	                          + missing_punch_deduction
 	                          + gosi_employee + tax + advance_deduction + loan_deduction + other_deductions + manual_deductions)
 	cap_percent = num(ps.get("maxDeductionPercentOfGross"), 0)
 	if cap_percent > 0 and gross > 0 and total_deductions > gross * cap_percent / 100.0:
@@ -1076,8 +1462,11 @@ def compute_employee_payslip(state, employee, period):
 		"overtimeAmount": overtime_amount, "manualAdditions": round2(manual_additions),
 		"grossSalary": gross, "gosiBase": round2(gosi_base), "gosiEmployeeShare": gosi_employee,
 		"gosiEmployerShare": gosi_employer, "tax": tax, "absenceDeduction": absence_deduction,
+		"absentPortion": round2(absent_portion),
 		"unpaidLeaveDeduction": unpaid_leave_deduction, "halfDayDeduction": half_day_deduction,
 		"lateDeduction": late_deduction, "earlyDeduction": early_deduction,
+		"missingPunchDeduction": missing_punch_deduction, "missingPortion": round2(missing_portion),
+		"confirmLateMinutes": round2(att.get("confirmLateMinutes")), "confirmMissingDays": att.get("confirmMissingDays") or 0,
 		"advanceDeduction": advance_deduction, "advanceIds": advance_ids,
 		"loanDeduction": loan_deduction, "loanIds": loan_ids,
 		"otherDeductions": other_deductions, "otherDeductionsList": other_list,
@@ -1247,6 +1636,8 @@ def scan_notifications(state, user=None):
 				continue
 			if day.get("date", "") < add_days(today, -2) or day.get("date", "") > today:
 				continue
+			if state_confirm_mode(state, day.get("empId")) == "none":
+				continue
 			notify(state, {
 				"key": "missing-punch:%s:%s" % (day.get("empId"), day.get("date")),
 				"type": "missing_punch", "severity": "warning", "title": "بصمة انصراف ناقصة",
@@ -1255,6 +1646,8 @@ def scan_notifications(state, user=None):
 			})
 		for day in state.get("attendanceDaily") or []:
 			if day.get("date") != add_days(today, -1) or day.get("status") != "absent":
+				continue
+			if state_confirm_mode(state, day.get("empId")) == "none":
 				continue
 			notify(state, {
 				"key": "absent:%s:%s" % (day.get("empId"), day.get("date")),

@@ -179,6 +179,15 @@
         { key: 'leaveBalance', label: 'رصيد الإجازات الافتتاحي', type: 'number', step: '0.5', help: 'يستخدم عند ترحيل بيانات قديمة' },
         { type: 'section', label: 'بصمة الجوال', icon: 'fingerprint' },
         { key: 'mobileBiometricExempt', label: 'تعطيل إلزام بصمة الجوال لهذا الموظف', type: 'checkbox', help: 'حدّده إذا كان جواله لا يدعم بصمة الإصبع أو الوجه — تُقبل بصمته من الجوال بدون بصمة حيوية بدلًا من أن يُمنع من البصمة.' },
+        { type: 'section', label: 'تأكيد الحضور والغياب', icon: 'clock' },
+        { key: 'confirmPunchRequired', label: 'هل للموظف بصمة تأكيد؟', type: 'checkbox', default: true, help: 'عند التحديد يُلزم الموظف ببصمة التأكيد لكل فترة في دوامه، ويُخصم من حصتها عند نسيانها. وعند إلغائه لا يُطالب بها أبدًا ولا تُحتسب بصمته ناقصة بسببها.' },
+        { key: 'attendanceConfirmMode', label: 'طريقة تأكيد الحضور', type: 'select', default: 'device', options: [
+            { value: 'device', label: 'بصمة جهاز البصمة فقط (افتراضي)' },
+            { value: 'both', label: 'بصمة الجهاز أو تأكيد من النظام/الجوال' },
+            { value: 'self', label: 'تأكيد من النظام/الجوال فقط (بدون جهاز)' },
+            { value: 'none', label: 'بدون تأكيد — حضور إداري لا يُحتسب غيابًا' }
+        ], help: 'يُستخدم للموظفين الذين لا تتوفر لهم بصمة تأكيد. عند اختيار «بدون تأكيد» لا يُسجَّل غياب تلقائي عند انعدام البصمة، وعند «النظام/الجوال» تُسجل الحالة بصمة ناقصة قابلة للمعالجة بدل الغياب.' },
+        { key: 'attendanceGraceMinutes', label: 'سماح إضافي للتأخير (دقيقة)', type: 'number', step: '1', help: 'يتجاوز سماح الفترة والدوام لهذا الموظف فقط — اتركه فارغًا لاستخدام سماح الدوام أو الإعداد العام.' },
         { key: 'notes', label: 'ملاحظات', type: 'textarea', full: true }
     ]);
 
@@ -850,9 +859,10 @@
                         + A.table({
                             columns: [
                                 { key: 'name', label: 'اسم الدوام' },
+                                { key: 'groupName', label: 'مجموعة الدوام', render: s => s.groupName ? h(s.groupName) : '<span class="muted">—</span>' },
                                 {
                                     key: 'periods', label: 'الفترات', render: s => (s.periods || []).length
-                                        ? `<div class="pill-list">${s.periods.map(p => `<span class="badge">${h(p.name || 'فترة')}: ${h(p.startTime)} - ${h(p.endTime)}</span>`).join('')}</div>`
+                                        ? `<div class="pill-list">${s.periods.map(p => `<span class="badge">${h(p.name || 'فترة')}: ${h(p.startTime)} - ${h(p.endTime)}${p.exitEndTime ? ' (خروج حتى ' + h(p.exitEndTime) + ')' : ''}${p.confirmRequired === false ? ' (بدون تأكيد)' : ''}</span>`).join('')}</div>`
                                         : '<span class="muted">—</span>'
                                 },
                                 { key: 'required', label: 'الساعات المطلوبة', align: 'left', render: s => {
@@ -1002,53 +1012,115 @@
         });
     }
 
+    const shiftTimeToMinutes = value => {
+        const [hh, mm] = String(value || '0:0').split(':').map(Number);
+        return (hh || 0) * 60 + (mm || 0);
+    };
+
     function shiftForm(shift) {
-        const periods = JSON.parse(JSON.stringify((shift && shift.periods) || [{ id: 'p1', name: 'الفترة الصباحية', startTime: '08:00', endTime: '17:00' }]));
+        const periods = JSON.parse(JSON.stringify((shift && shift.periods) || [
+            { id: 'p1', name: 'الفترة الصباحية', startTime: '07:30', entryEndTime: '08:30', lateAllowedUntil: '11:00', exitStartTime: '12:55', endTime: '13:30' },
+            { id: 'p2', name: 'الفترة المسائية', startTime: '14:50', entryEndTime: '15:30', lateAllowedUntil: '17:00', exitStartTime: '21:00', endTime: '23:00' }
+        ]));
+        const optNum = p => (p === undefined || p === null ? '' : h(p));
         const rowHtml = (p, index) => `
-            <div class="period-row" data-period="${index}">
-                <div class="field"><label>اسم الفترة</label><input data-pname value="${h(p.name || '')}" placeholder="صباحية"></div>
-                <div class="field"><label>البداية</label><input type="time" data-pstart value="${h(p.startTime || '08:00')}"></div>
-                <div class="field"><label>النهاية</label><input type="time" data-pend value="${h(p.endTime || '17:00')}"></div>
-                <div class="field"><label>سماح الدخول</label><input type="number" min="0" data-pgrace value="${p.graceMinutes !== undefined && p.graceMinutes !== null ? h(p.graceMinutes) : ''}" placeholder="افتراضي"></div>
-                <div class="field"><label>سماح الخروج</label><input type="number" min="0" data-pearly value="${p.earlyGraceMinutes !== undefined && p.earlyGraceMinutes !== null ? h(p.earlyGraceMinutes) : ''}" placeholder="افتراضي"></div>
-                <div class="field"><label>حد الغياب</label><input type="number" min="0" data-pabsence value="${p.absenceAfterMinutes !== undefined && p.absenceAfterMinutes !== null ? h(p.absenceAfterMinutes) : ''}" placeholder="معطّل"></div>
-                <button type="button" class="btn btn-danger btn-sm" data-remove style="margin-bottom:2px">${A.icon('trash')}</button>
+            <div class="period-card" data-period="${index}">
+                <div class="period-card-head">
+                    <div class="field"><label>اسم الفترة</label><input data-pname value="${h(p.name || '')}" placeholder="الفترة الصباحية"></div>
+                    <label class="period-confirm"><input type="checkbox" data-pconfirm ${p.confirmRequired === false ? '' : 'checked'}> تأكيد الحضور مطلوب لهذه الفترة</label>
+                    <button type="button" class="btn btn-danger btn-sm" data-remove title="حذف الفترة">${A.icon('trash')}</button>
+                </div>
+                <div class="period-grid">
+                    <div class="field"><label>بداية الدخول</label><input type="time" data-pstart value="${h(p.startTime || '08:00')}"></div>
+                    <div class="field"><label>نهاية بصمة الدخول</label><input type="time" data-pentryend value="${h(p.entryEndTime || '')}"></div>
+                    <div class="field"><label>نهاية التأخير المسموح به</label><input type="time" data-plateallowed value="${h(p.lateAllowedUntil || '')}"></div>
+                    <div class="field"><label>بداية نافذة بصمة الخروج</label><input type="time" data-pexitstart value="${h(p.exitStartTime || '')}"></div>
+                    <div class="field"><label>نهاية نافذة بصمة الخروج</label><input type="time" data-pexitend value="${h(p.exitEndTime || '')}"></div>
+                    <div class="field"><label>نهاية الدوام</label><input type="time" data-pend value="${h(p.endTime || '17:00')}"></div>
+                </div>
+                <div class="period-grid" data-confirmbox style="${p.confirmRequired === false ? 'display:none' : ''}">
+                    <div class="field"><label>بداية بصمة التأكيد</label><input type="time" data-pconfirmstart value="${h(p.confirmStartTime || '')}"></div>
+                    <div class="field"><label>نهاية بصمة التأكيد</label><input type="time" data-pconfirmend value="${h(p.confirmEndTime || '')}"></div>
+                    <div class="field"><label>سماح نهاية بصمة التأكيد (دقيقة)</label><input type="number" min="0" data-pconfirmgrace value="${optNum(p.confirmGraceMinutes)}" placeholder="0"></div>
+                </div>
+                <div class="period-grid">
+                    <div class="field"><label>سماح التأخير بعد نهاية التأخير المسموح به (دقيقة)</label><input type="number" min="0" data-pgrace value="${optNum(p.graceMinutes)}" placeholder="افتراضي"></div>
+                    <div class="field"><label>سماح الخروج (دقيقة)</label><input type="number" min="0" data-pearly value="${optNum(p.earlyGraceMinutes)}" placeholder="افتراضي"></div>
+                    <div class="field"><label>حد الغياب (دقيقة تأخير)</label><input type="number" min="0" data-pabsence value="${optNum(p.absenceAfterMinutes)}" placeholder="معطّل"></div>
+                </div>
             </div>`;
         const modal = A.rawModal({
             title: shift ? 'تعديل دوام' : 'دوام جديد',
-            size: 'md',
-            body: `<div class="field"><label>اسم الدوام</label><input id="shiftName" value="${h(shift ? shift.name : '')}" placeholder="الدوام الرسمي"></div>
+            size: 'lg',
+            body: `<div class="split">
+                       <div class="field"><label>اسم الدوام</label><input id="shiftName" value="${h(shift ? shift.name : '')}" placeholder="الدوام الرسمي"></div>
+                       <div class="field"><label>تزميز مجموعات الدوام</label><input id="shiftGroup" value="${h(shift ? shift.groupName || '' : '')}" placeholder="مثال: تأكيد حضور بيت الفقيه"></div>
+                   </div>
                    <div class="section-title">فترات الدوام</div>
                    <div id="periodsBox">${periods.map(rowHtml).join('')}</div>
                    <button type="button" class="btn btn-sm" id="addPeriod">${A.icon('plus')} إضافة فترة</button>
-                   <div class="alert mt">${A.icon('clock')}<div>سماح الدخول: دقائق لا تُحسب تأخيرًا. سماح الخروج: دقائق لا تُحسب انصرافًا مبكرًا. حد الغياب: إذا تجاوز التأخير هذه الدقائق يُحتسب اليوم غيابًا حتى لو بصم. اتركها فارغة لاستخدام الإعداد العام.</div></div>`,
+                   <div class="alert mt">${A.icon('clock')}<div>بداية الدخول: أول وقت تُقبل فيه بصمة الحضور. نهاية بصمة الدخول: آخر وقت يُعدّ الدخول بعده متأخرًا. نهاية التأخير المسموح به: أقصى وقت يُقبل فيه الدخول المتأخر، وتُحتسب دقائق التأخير من نهاية بصمة الدخول حتى هذه النهاية. سماح التأخير بعد نهاية التأخير المسموح به: دقائق إضافية تُقبل بعدها؛ وبعد انتهائها يُعدّ الموظف غائبًا عن الفترة ويُطبّق خصم الغياب حسب نسبة الفترة. بداية/نهاية بصمة التأكيد: نافذة البصمة التي تُثبت أن الموظف حاضر في الفترة؛ وزن بصمة التأكيد لا يُحتسب إذا لم تُسجَّل داخل النافذة أو بعد نهاية بصمتها بمقدار «سماح نهاية بصمة التأكيد»، وينقص بتناسب التأخر داخل السماح. بداية/نهاية نافذة بصمة الخروج: المدة التي تُقبل فيها بصمة الانصراف، وقد تمتد بعد منتصف الليل (مثال: 21:00 حتى 04:50). نهاية الدوام: وقت انتهاء العمل المحتسب، ويُقاس عليه الانصراف المبكر وساعات العمل المطلوبة — فلا تضع فيه نهاية نافذة الخروج وإلا صار كل من ينصرف في موعده منصرفًا مبكرًا. أوزان بصمات الفترة (دخول/خروج/تأكيد) تُضبط من إعدادات الرواتب → التأخير والغياب. ترك الحقول فارغًا يستخدم الإعداد العام. إعدادات تأكيد الحضور لكل موظف تُضبط من ملف الموظف.</div></div>`,
             footer: `<button class="btn btn-primary" id="saveShift">حفظ الدوام</button><button class="btn" data-close>إلغاء</button>`
         });
         const box = modal.querySelector('#periodsBox');
         const bindRemove = () => box.querySelectorAll('[data-remove]').forEach(btn => {
             btn.onclick = () => { if (box.children.length > 1) btn.closest('[data-period]').remove(); };
         });
+        // حقول بصمة التأكيد تظهر فقط عند تفعيل «تأكيد الحضور مطلوب لهذه الفترة»
+        const bindConfirm = () => box.querySelectorAll('[data-period]').forEach(card => {
+            const check = card.querySelector('[data-pconfirm]');
+            const grid = card.querySelector('[data-confirmbox]');
+            if (!check || !grid) return;
+            check.onchange = () => { grid.style.display = check.checked ? '' : 'none'; };
+        });
         bindRemove();
+        bindConfirm();
         modal.querySelector('#addPeriod').onclick = () => {
             const div = document.createElement('div');
-            div.innerHTML = rowHtml({ name: '', startTime: '08:00', endTime: '12:00' }, Date.now());
+            div.innerHTML = rowHtml({ name: '', startTime: '08:00', entryEndTime: '08:30', lateAllowedUntil: '11:00', exitStartTime: '12:55', endTime: '17:00' }, Date.now());
             box.appendChild(div.firstElementChild);
             bindRemove();
+            bindConfirm();
         };
         modal.querySelector('#saveShift').onclick = async () => {
             const name = modal.querySelector('#shiftName').value.trim();
+            const groupName = modal.querySelector('#shiftGroup').value.trim();
             if (!name) return A.toast('اسم الدوام مطلوب', 'error');
             const rows = Array.from(box.querySelectorAll('[data-period]')).map((row, i) => ({
                 id: 'p' + (i + 1), name: row.querySelector('[data-pname]').value || 'فترة',
-                startTime: row.querySelector('[data-pstart]').value, endTime: row.querySelector('[data-pend]').value,
+                startTime: row.querySelector('[data-pstart]').value,
+                entryEndTime: row.querySelector('[data-pentryend]').value,
+                lateAllowedUntil: row.querySelector('[data-plateallowed]').value,
+                exitStartTime: row.querySelector('[data-pexitstart]').value,
+                exitEndTime: row.querySelector('[data-pexitend]').value,
+                endTime: row.querySelector('[data-pend]').value,
+                confirmStartTime: row.querySelector('[data-pconfirmstart]').value,
+                confirmEndTime: row.querySelector('[data-pconfirmend]').value,
+                confirmGraceMinutes: row.querySelector('[data-pconfirmgrace]').value === '' ? '' : A.num(row.querySelector('[data-pconfirmgrace]').value),
                 graceMinutes: row.querySelector('[data-pgrace]').value === '' ? '' : A.num(row.querySelector('[data-pgrace]').value),
                 earlyGraceMinutes: row.querySelector('[data-pearly]').value === '' ? '' : A.num(row.querySelector('[data-pearly]').value),
-                absenceAfterMinutes: row.querySelector('[data-pabsence]').value === '' ? '' : A.num(row.querySelector('[data-pabsence]').value)
+                absenceAfterMinutes: row.querySelector('[data-pabsence]').value === '' ? '' : A.num(row.querySelector('[data-pabsence]').value),
+                confirmRequired: !!row.querySelector('[data-pconfirm]').checked
             }));
             if (!rows.length) return A.toast('أضف فترة واحدة على الأقل', 'error');
+            for (let i = 0; i < rows.length; i += 1) {
+                const row = rows[i];
+                const label = `الفترة ${i + 1}`;
+                if (!row.startTime || !row.endTime) return A.toast(`${label}: حدد بداية الدخول ونهاية الدوام`, 'error');
+                const overnight = shiftTimeToMinutes(row.endTime) <= shiftTimeToMinutes(row.startTime);
+                if (overnight) continue;
+                if (row.entryEndTime && shiftTimeToMinutes(row.entryEndTime) < shiftTimeToMinutes(row.startTime)) return A.toast(`${label}: نهاية بصمة الدخول قبل بداية الدخول`, 'error');
+                if (row.lateAllowedUntil && row.entryEndTime && shiftTimeToMinutes(row.lateAllowedUntil) < shiftTimeToMinutes(row.entryEndTime)) return A.toast(`${label}: نهاية التأخير المسموح به قبل نهاية بصمة الدخول`, 'error');
+                if (row.exitStartTime && shiftTimeToMinutes(row.exitStartTime) > shiftTimeToMinutes(row.endTime)) return A.toast(`${label}: بداية بصمة الخروج بعد نهاية الدوام`, 'error');
+                if (!overnight && row.exitStartTime && row.exitEndTime) {
+                    const es = shiftTimeToMinutes(row.exitStartTime), ee = shiftTimeToMinutes(row.exitEndTime), en = shiftTimeToMinutes(row.endTime);
+                    if (ee > es && ee < en) return A.toast(`${label}: نهاية نافذة بصمة الخروج قبل نهاية الدوام`, 'error');
+                }
+                if (row.confirmStartTime && row.confirmEndTime && shiftTimeToMinutes(row.confirmEndTime) < shiftTimeToMinutes(row.confirmStartTime)) return A.toast(`${label}: نهاية بصمة التأكيد قبل بدايتها`, 'error');
+            }
             try {
-                if (shift) await A.put('/collections/workShifts/' + shift.id, { name, periods: rows });
-                else await A.post('/collections/workShifts', { name, periods: rows });
+                if (shift) await A.put('/collections/workShifts/' + shift.id, { name, groupName, periods: rows });
+                else await A.post('/collections/workShifts', { name, groupName, periods: rows });
                 modal.close(); A.toast('تم حفظ الدوام'); await A.refresh();
             } catch (err) { A.toast(err.message, 'error'); }
         };

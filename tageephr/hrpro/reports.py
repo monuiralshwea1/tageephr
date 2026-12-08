@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .engine import (LEAVE_STATUS_LABELS, attach_shift_periods, attendance_for, attendance_summary_for_employee,
-                     period_slots, punch_minutes_index, shift_periods)
+                     late_deduction_amount, period_slots, punch_minutes_index, shift_periods)
 from .utils import date_only, month_range, num, round2, today_iso, working_dates
 
 REPORT_CATALOG = [
@@ -32,6 +32,8 @@ REPORT_CATALOG = [
 	{"id": "advances_loans", "name": "السلف والقروض", "category": "payroll", "icon": "credit", "description": "الأرصدة المتبقية والأقساط الشهرية"},
 	{"id": "audit_log", "name": "سجل التدقيق", "category": "security", "icon": "shield", "description": "من قام بأي تعديل ومتى ومن أي جهاز"},
 	{"id": "tasks_report", "name": "تقرير المهام والإنجاز", "category": "tasks", "icon": "check", "description": "المهام المسندة للموظفين مع نسب الإنجاز والاستحقاق والمتأخرات"},
+	{"id": "daily_works", "name": "تقرير الأعمال اليومية", "category": "tasks", "icon": "checkCircle", "description": "الأعمال اليومية المسندة للموظفين وحالتها واعتماد المدير وملاحظاته"},
+	{"id": "daily_works_monthly", "name": "ملخص الأعمال اليومية الشهري", "category": "tasks", "icon": "chart", "description": "عدد الأعمال المنجزة والجزئية والمعلقة والمرفوضة لكل موظف خلال الفترة"},
 	{"id": "self_requests", "name": "تقرير طلبات الموظفين", "category": "tasks", "icon": "list", "description": "طلبات السلف والشكاوى والمقترحات المقدمة من الخدمة الذاتية وحالتها"},
 ]
 
@@ -46,6 +48,10 @@ STATUS_LABELS.update({"not_tracked": "غير متابع"})
 SOURCE_LABELS = {"system": "النظام", "fingerprint": "بصمة", "correction": "معالجة", "leave": "إجازة", "followup": "تعقيب"}
 LEAVE_REQUEST_STATUS = {"pending": "معلّق", "approved": "معتمد", "rejected": "مرفوض", "cancelled": "ملغي"}
 TASK_STATUS_LABELS = {"new": "جديدة", "in_progress": "قيد التنفيذ", "on_hold": "معلّقة", "completed": "مكتملة", "cancelled": "ملغاة"}
+DAILY_WORK_STATUS_LABELS = {"assigned": "مسند", "accepted": "وافق عليه الموظف", "in_progress": "قيد التنفيذ",
+                           "completed": "بانتظار المراجعة", "approved": "مقبول", "rejected": "مرفوض", "cancelled": "ملغى"}
+DAILY_WORK_PRIORITY_LABELS = {"low": "منخفضة", "normal": "عادية", "high": "عالية", "urgent": "عاجلة"}
+DAILY_WORK_OPEN = ("assigned", "accepted", "in_progress")
 REQUEST_TYPE_LABELS = {"leave": "طلب إجازة", "advance": "طلب سلفة", "complaint": "شكوى / ملاحظة", "other": "طلب عام"}
 
 
@@ -121,6 +127,7 @@ COLUMNS = {
 	"employee_monthly_periods": [column("date", "التاريخ", "date"), column("dayName", "اليوم"), column("employeeNumber", "الرقم"),
 	                             column("employeeName", "الموظف"), column("branchName", "الفرع"), column("shiftName", "الدوام"),
 	                             column("periodName", "الفترة"), column("periodIn", "الحضور"), column("periodOut", "الانصراف"),
+	                             column("periodConfirm", "بصمة التأكيد"),
 	                             column("periodLate", "تأخير الفترة", "number"), column("periodEarly", "انصراف مبكر", "number"),
 	                             column("lateMinutes", "تأخير اليوم", "number"), column("statusLabel", "الحالة")],
 	"duty_report": [column("date", "التاريخ", "date"), column("dayName", "اليوم"), column("employeeNumber", "الرقم"),
@@ -147,6 +154,19 @@ COLUMNS = {
 	                 column("statusLabel", "الحالة"), column("overdue", "متأخرة")],
 	"self_requests": [column("createdAt", "التاريخ", "datetime"), column("employeeName", "الموظف"), column("typeLabel", "النوع"),
 	                  column("subject", "الموضوع"), column("amount", "المبلغ", "money"), column("statusLabel", "الحالة")],
+	"daily_works": [column("workDate", "التاريخ", "date"), column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
+	                column("branchName", "الفرع"), column("departmentName", "القسم"), column("title", "العمل المكلف به"),
+	                column("assignedBy", "مسند من"), column("priorityLabel", "الأولوية"),
+	                column("dueDate", "الاستحقاق", "date"), column("dueTime", "الوقت"), column("statusLabel", "الحالة"),
+	                column("progress", "نسبة الإنجاز %", "number"), column("acceptedLabel", "موافقة الموظف"),
+	                column("employeeNote", "ملاحظة الموظف"), column("managerNote", "ملاحظة المدير")],
+	"daily_works_monthly": [column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
+	                        column("branchName", "الفرع"), column("departmentName", "القسم"),
+	                        column("total", "إجمالي الأعمال", "number"), column("approved", "مقبولة", "number"),
+	                        column("completed", "بانتظار المراجعة", "number"), column("inProgress", "قيد التنفيذ", "number"),
+	                        column("assignedOnly", "لم تبدأ", "number"), column("partial", "منجزة جزئيًا", "number"),
+	                        column("rejected", "مرفوضة", "number"), column("overdue", "متأخرة", "number"),
+	                        column("completionRate", "نسبة الإنجاز %", "number")],
 }
 
 PS_STATUS = {"draft": "مسودّة", "approved": "معتمد", "paid": "مدفوع"}
@@ -156,6 +176,45 @@ WEEKDAYS_AR = ["الاثنين", "الثلاثاء", "الأربعاء", "الخ
 PERIOD_REPORTS = ("daily_attendance", "late_report", "absence_report", "missing_punches", "overtime_report",
                   "fingerprint_sheet", "duty_report")
 
+CONFIRM_SUFFIX = "_confirm"
+
+
+def base_report_id(report_id):
+	"""معرّف التقرير الأصلي لتقارير «مع التأكيد» (تحذف اللاحقة _confirm)."""
+	report_id = report_id or ""
+	return report_id[:-len(CONFIRM_SUFFIX)] if report_id.endswith(CONFIRM_SUFFIX) else report_id
+
+
+def is_confirm_report(report_id):
+	return (report_id or "").endswith(CONFIRM_SUFFIX)
+
+
+# أعمدة إضافية لبعض تقارير «مع التأكيد» التي لا تعرض فترات الدوام
+CONFIRM_EXTRA_COLUMNS = {
+	"monthly_attendance": [column("confirmMissingDays", "أيام نقص التأكيد", "number"),
+	                       column("confirmLateMinutes", "دقائق تأخر التأكيد", "number")],
+}
+
+
+def _register_confirm_reports():
+	"""نسخة «مع التأكيد» من تقارير الحضور وفترات الدوام، بأعمدة بصمة التأكيد."""
+	for base in list(PERIOD_REPORTS) + list(CONFIRM_EXTRA_COLUMNS):
+		entry = next((r for r in REPORT_CATALOG if r["id"] == base), None)
+		new_id = base + CONFIRM_SUFFIX
+		if not entry or any(r["id"] == new_id for r in REPORT_CATALOG):
+			continue
+		REPORT_CATALOG.insert(REPORT_CATALOG.index(entry) + 1, {
+			"id": new_id,
+			"name": "%s مع التأكيد" % entry["name"],
+			"category": entry["category"],
+			"icon": entry.get("icon") or "calendar",
+			"description": "%s — مع أعمدة بصمة التأكيد" % (entry.get("description") or ""),
+		})
+		COLUMNS.setdefault(new_id, list(COLUMNS.get(base, [])) + list(CONFIRM_EXTRA_COLUMNS.get(base, [])))
+
+
+_register_confirm_reports()
+
 
 def weekday_name(day):
 	try:
@@ -164,8 +223,23 @@ def weekday_name(day):
 		return ""
 
 
-def period_columns(state, rows):
-	"""أعمدة فترات الدوام المشتقة من الدوامات المستخدمة في التقرير."""
+def report_late_deduction(state, employee, row):
+	"""خصم التأخير/الانصراف المبكر المعروض في التقارير بنفس قواعد الرواتب."""
+	ps = state.get("payrollSettings") or {}
+	if row.get("convertedToLeave") and ps.get("skipLateDeductionForConvertedLeave") is not False:
+		return 0.0
+	amount = late_deduction_amount(state, employee, row.get("lateMinutes"))
+	if ps.get("earlyDeductionEnabled") is not False:
+		amount += late_deduction_amount(state, employee, row.get("earlyMinutes"), minimum=0)
+	return round2(amount)
+
+
+def period_columns(state, rows, with_confirm=False):
+	"""أعمدة الفترات لكل دوام ظهر في التقرير — عمود لكل فترة ولكل تأكيد.
+
+	كل صف يُعبَّأ في أعمدة دوامه وحده حسب `shiftId`، فاختلاط الدوامات في تقرير
+	واحد لا يُخفي فترات بقية الدوامات ولا يُحصر التقرير بدوام الفترتين.
+	"""
 	shifts = {s.get("id"): s for s in state.get("workShifts") or []}
 	used, seen = [], set()
 	for row in rows:
@@ -175,27 +249,44 @@ def period_columns(state, rows):
 		seen.add(sid)
 		used.append(shifts[sid])
 	used.sort(key=lambda s: s.get("name") or "")
-	# أعمدة الفترات: لكل فترة عند وجود دوامات قليلة في التقرير أو دوام متعدد الفترات
-	chosen = used if len(used) <= 3 else [s for s in used if len(shift_periods(s)) > 1]
 	columns = []
-	for shift in chosen:
+	for shift in used:
+		shift_name = shift.get("name") or "دوام"
 		for index, period in enumerate(shift_periods(shift)):
 			columns.append(column("period:%s:%d" % (shift.get("id"), index),
-			                      "%s — %s" % (period["name"], shift.get("name") or "دوام")))
+			                      "%s — %s" % (period["name"], shift_name)))
+			# عمود صغير لبصمة التأكيد في تقارير «مع التأكيد» فقط
+			if with_confirm and period.get("confirmRequired") is not False:
+				columns.append(column("confirm:%s:%d" % (shift.get("id"), index),
+				                      "تأكيد %s — %s" % (period["name"], shift_name)))
 	return columns
 
 
-def period_values(row):
+def confirm_value(slot):
+	"""نص خلية بصمة التأكيد لفترة: الوقت، أو التأخر عن نهايتها، أو «ناقص»."""
+	confirm = slot.get("confirmIn") or ""
+	if confirm and slot.get("confirmLate"):
+		confirm += " (+%d د)" % slot["confirmLate"]
+	if not confirm and slot.get("missingConfirm"):
+		return "ناقص"
+	return confirm or "—"
+
+
+def period_values(row, with_confirm=False):
 	"""قيم خلايا الفترات لصف واحد."""
 	values = {}
 	for index, slot in enumerate(row.get("shiftPeriods") or []):
 		in_time, out_time = slot.get("in") or "", slot.get("out") or ""
 		text = "%s — %s" % (in_time or "—", out_time or "—") if (in_time or out_time) else "—"
+		if slot.get("absent"):
+			text += " (غائب)"
 		if slot.get("lateMinutes"):
 			text += " (تأخير %d)" % slot["lateMinutes"]
 		elif slot.get("earlyMinutes"):
 			text += " (مبكر %d)" % slot["earlyMinutes"]
 		values["period:%s:%d" % (row.get("shiftId"), index)] = text
+		if with_confirm:
+			values["confirm:%s:%d" % (row.get("shiftId"), index)] = confirm_value(slot)
 	return values
 
 
@@ -217,6 +308,9 @@ def _filters(filters, default_days=30):
 
 
 def run_report(state, report_id, filters=None, columns=None):
+	requested_id = report_id
+	with_confirm = is_confirm_report(report_id)
+	report_id = base_report_id(report_id)
 	filters = filters or {}
 	frm, to = _filters(filters)
 	employees = {e.get("id"): e for e in state.get("employees") or []}
@@ -273,30 +367,28 @@ def run_report(state, report_id, filters=None, columns=None):
 				             "earlyMinutes": round2(r.get("earlyMinutes")), "overtimeMinutes": round2(r.get("overtimeMinutes"))})
 				rows.append(base)
 			elif report_id == "late_report":
-				wage = num(emp.get("baseSalary"))
-				minute_rate = wage / 30.0 / 480.0
 				base.update({"shiftStart": "", "lateMinutes": round2(r.get("lateMinutes")),
 				             "earlyMinutes": round2(r.get("earlyMinutes")),
-				             "lateDeduction": round2((num(r.get("lateMinutes")) + num(r.get("earlyMinutes"))) * minute_rate),
+				             "lateDeduction": report_late_deduction(state, emp, r),
 				             "convertedToLeave": "نعم" if r.get("convertedToLeave") else "لا"})
 				rows.append(base)
 			elif report_id == "absence_report":
 				wage = num(emp.get("baseSalary"))
-				base.update({"dayPortion": num(r.get("dayPortion"), 1) or 1,
-				             "deduction": round2(num(r.get("dayPortion"), 1) * (wage / 30.0))})
+				factor = num((state.get("payrollSettings") or {}).get("absenceDeductionDays"), 1)
+				portion = num(r.get("dayPortion"), 1) or 1
+				base.update({"dayPortion": portion,
+				             "deduction": round2(portion * (wage / 30.0) * factor)})
 				rows.append(base)
 			elif report_id == "missing_punches":
 				if r.get("status") == "missing_punch":
 					rows.append(base)
 			elif report_id in ("fingerprint_sheet", "duty_report"):
-				wage = num(emp.get("baseSalary"))
-				minute_rate = wage / 30.0 / 480.0
 				times = sorted(punch_map.get("%s|%s" % (r.get("empId"), r.get("date")), set()))
 				base.update({
 					"dayName": weekday_name(r.get("date")),
 					"punches": " | ".join("%02d:%02d" % (t // 60, t % 60) for t in times),
 					"lateMinutes": round2(r.get("lateMinutes")), "earlyMinutes": round2(r.get("earlyMinutes")),
-					"deduction": round2((num(r.get("lateMinutes")) + num(r.get("earlyMinutes"))) * minute_rate),
+					"deduction": report_late_deduction(state, emp, r),
 				})
 				if report_id == "duty_report" or times:
 					rows.append(base)
@@ -325,6 +417,8 @@ def run_report(state, report_id, filters=None, columns=None):
 				"paidLeaveDays": round2(summary["paidLeaveDays"]), "unpaidLeaveDays": round2(summary["unpaidLeaveDays"]),
 				"lateDays": summary["lateDays"], "lateMinutes": round2(summary["lateMinutes"]),
 				"overtimeMinutes": round2(summary["overtimeMinutes"]), "compliance": compliance,
+				"confirmMissingDays": summary["confirmMissingDays"],
+				"confirmLateMinutes": round2(summary["confirmLateMinutes"]),
 			})
 
 	elif report_id == "employee_monthly_periods":
@@ -346,11 +440,13 @@ def run_report(state, report_id, filters=None, columns=None):
 			}
 			if not slots:
 				rows.append({**common, "periodName": "—", "periodIn": r.get("checkIn") or "",
-				             "periodOut": r.get("checkOut") or "", "periodLate": 0, "periodEarly": 0})
+				             "periodOut": r.get("checkOut") or "", "periodConfirm": "—",
+				             "periodLate": 0, "periodEarly": 0})
 				continue
 			for slot in slots:
 				rows.append({**common, "periodName": slot.get("name") or "فترة", "periodIn": slot.get("in") or "",
-				             "periodOut": slot.get("out") or "", "periodLate": round2(slot.get("lateMinutes")),
+				             "periodOut": slot.get("out") or "", "periodConfirm": confirm_value(slot),
+				             "periodLate": round2(slot.get("lateMinutes")),
 				             "periodEarly": round2(slot.get("earlyMinutes"))})
 
 	elif report_id == "raw_punches":
@@ -539,6 +635,74 @@ def run_report(state, report_id, filters=None, columns=None):
 			             "progress": round2(task.get("progress")), "statusLabel": TASK_STATUS_LABELS.get(task.get("status"), task.get("status") or ""),
 			             "overdue": "نعم" if overdue else "لا"})
 
+	elif report_id == "daily_works":
+		today = today_iso()
+		status_filter = str(filters.get("status") or "").strip()
+		for work in state.get("dailyWorks") or []:
+			day = date_only(work.get("workDate")) or today
+			if day < frm or day > to or not keep(work.get("employeeId")):
+				continue
+			if status_filter and work.get("status") != status_filter:
+				continue
+			emp = employees.get(work.get("employeeId")) or {}
+			rows.append({
+				"workDate": day, "employeeNumber": work.get("employeeNumber") or emp.get("employeeNumber") or "",
+				"employeeName": work.get("employeeName") or emp.get("name") or "",
+				"branchName": (branches.get(work.get("branchId")) or {}).get("name") or "",
+				"departmentName": (departments.get(work.get("departmentId")) or {}).get("name") or "",
+				"title": work.get("title") or "", "assignedBy": work.get("assignedBy") or "",
+				"priorityLabel": DAILY_WORK_PRIORITY_LABELS.get(work.get("priority"), work.get("priority") or ""),
+				"dueDate": date_only(work.get("dueDate")), "dueTime": work.get("dueTime") or "",
+				"statusLabel": DAILY_WORK_STATUS_LABELS.get(work.get("status"), work.get("status") or ""),
+				"progress": round2(work.get("progress")),
+				"acceptedLabel": "نعم" if work.get("acceptedAt") else "لا",
+				"employeeNote": work.get("employeeNote") or "", "managerNote": work.get("managerNote") or "",
+			})
+
+	elif report_id == "daily_works_monthly":
+		today = today_iso()
+		agg = {}
+		for work in state.get("dailyWorks") or []:
+			day = date_only(work.get("workDate")) or today
+			if day < frm or day > to or not keep(work.get("employeeId")):
+				continue
+			emp_id = work.get("employeeId")
+			emp = employees.get(emp_id) or {}
+			item = agg.setdefault(emp_id, {
+				"employeeNumber": work.get("employeeNumber") or emp.get("employeeNumber") or "",
+				"employeeName": work.get("employeeName") or emp.get("name") or "",
+				"branchName": (branches.get(work.get("branchId")) or {}).get("name") or "",
+				"departmentName": (departments.get(work.get("departmentId")) or {}).get("name") or "",
+				"total": 0, "approved": 0, "completed": 0, "inProgress": 0, "assignedOnly": 0,
+				"partial": 0, "rejected": 0, "overdue": 0, "done": 0,
+			})
+			status = work.get("status") or "assigned"
+			progress = num(work.get("progress"))
+			item["total"] += 1
+			if status == "approved":
+				item["approved"] += 1
+			elif status == "completed":
+				item["completed"] += 1
+			elif status == "in_progress":
+				item["inProgress"] += 1
+			elif status == "accepted":
+				item["accepted"] += 1
+			elif status == "assigned":
+				item["assignedOnly"] += 1
+			elif status == "rejected":
+				item["rejected"] += 1
+			if 0 < progress < 100 and status not in ("approved", "rejected", "cancelled"):
+				item["partial"] += 1
+			if status in DAILY_WORK_OPEN and date_only(work.get("dueDate")) and date_only(work["dueDate"]) < today:
+				item["overdue"] += 1
+			if status == "approved" or (status == "completed" and progress >= 100):
+				item["done"] += 1
+		for item in agg.values():
+			item["completionRate"] = round2(item["done"] / float(item["total"]) * 100) if item["total"] else 0
+			item.pop("done", None)
+			rows.append(item)
+		rows.sort(key=lambda r: (-r["completionRate"], r["employeeName"]))
+
 	elif report_id == "self_requests":
 		for req in state.get("selfRequests") or []:
 			rows.append({"createdAt": req.get("createdAt"), "employeeName": req.get("employeeName") or "",
@@ -546,7 +710,7 @@ def run_report(state, report_id, filters=None, columns=None):
 			             "subject": req.get("subject") or "", "amount": round2(req.get("amount")),
 			             "statusLabel": LEAVE_REQUEST_STATUS.get(req.get("status"), req.get("status") or "")})
 
-	report_columns = COLUMNS.get(report_id, [])
+	report_columns = COLUMNS.get(requested_id) or COLUMNS.get(report_id, [])
 	if columns and isinstance(columns, list) and columns:
 		wanted = [c for c in columns if isinstance(c, str)]
 		if wanted:
@@ -565,11 +729,11 @@ def run_report(state, report_id, filters=None, columns=None):
 	if report_id in PERIOD_REPORTS:
 		rows = attach_shift_periods(state, rows, frm, to)
 		for row in rows:
-			row.update(period_values(row))
+			row.update(period_values(row, with_confirm))
 		extra = []
 		if not any(c["key"] == "shiftName" for c in report_columns):
 			extra.append({"key": "shiftName", "label": "الدوام", "type": "text"})
-		extra.extend(period_columns(state, rows))
+		extra.extend(period_columns(state, rows, with_confirm))
 		report_columns = insert_columns(report_columns, extra, "employeeName")
 	skip_total = {"lateMinutes"} if report_id == "employee_monthly_periods" else set()
 	totals = {}
@@ -578,9 +742,9 @@ def run_report(state, report_id, filters=None, columns=None):
 			total = sum(num(r.get(col["key"])) for r in rows)
 			if total:
 				totals[col["key"]] = round2(total)
-	catalog = next((r for r in REPORT_CATALOG if r["id"] == report_id), {})
+	catalog = next((r for r in REPORT_CATALOG if r["id"] == requested_id), {})
 	return {
-		"id": report_id, "title": catalog.get("name", report_id), "category": catalog.get("category", ""),
+		"id": requested_id, "title": catalog.get("name", requested_id), "category": catalog.get("category", ""),
 		"columns": report_columns, "rows": rows, "from": frm, "to": to, "count": len(rows),
 		"totals": totals,
 		"generatedAt": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z"),

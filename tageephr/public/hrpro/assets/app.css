@@ -354,6 +354,22 @@ button, input, select, textarea { font-family: inherit; font-size: 14px; }
     .period-row { grid-template-columns: 1fr 1fr; }
     .period-row > div:first-child { grid-column: 1 / -1; }
 }
+
+/* بطاقة فترة الدوام الموسّعة (بداية/نهاية الدخول والخروج، التأخير المسموح، تأكيد الحضور) */
+.period-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: var(--bg); }
+.period-card-head { display: grid; grid-template-columns: minmax(170px, 1.6fr) auto auto; gap: 10px; align-items: end; margin-bottom: 10px; }
+.period-card-head .field { margin-bottom: 0; }
+.period-confirm { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--text); cursor: pointer; padding-bottom: 9px; white-space: nowrap; }
+.period-confirm input { width: 16px; height: 16px; accent-color: var(--brand); }
+.period-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 8px; }
+.period-grid:last-child { margin-bottom: 0; }
+.period-grid .field { margin-bottom: 0; }
+.period-card-head .btn-danger { margin-bottom: 2px; }
+@media (max-width: 720px) {
+    .period-card-head { grid-template-columns: 1fr auto; }
+    .period-card-head > .field { grid-column: 1 / -1; }
+    .period-confirm { padding-bottom: 0; }
+}
 .checks input { accent-color: var(--brand); }
 .switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
 .switch input { width: 38px; height: 22px; appearance: none; background: var(--line); border-radius: 20px; position: relative; cursor: pointer; transition: .2s; }

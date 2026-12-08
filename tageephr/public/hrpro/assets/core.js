@@ -632,8 +632,8 @@
                 groups.push(group);
             }
         });
-        const few = groups.length <= 3;
-        return groups.filter(g => few || g.periods.length > 1).flatMap(group =>
+        // أعمدة كل دوام ظهر في الجدول: كل صف يُعبأ بفترات دوامه وحده
+        return groups.flatMap(group =>
             group.periods.map((slot, index) => ({
                 key: `period_${group.index}_${index}`,
                 label: `${slot.name || 'فترة'} — ${group.name}`,

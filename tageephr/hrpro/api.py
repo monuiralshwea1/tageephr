@@ -36,7 +36,7 @@ COLLECTION_MODULE = {
 	"absences": "attendance", "archivedReports": "attendance", "sentReports": "attendance", "dailyExtras": "attendance",
 	"dailyAdvances": "attendance", "approvalRequests": "attendance",
 	"leaveTypes": "leaves", "leaveRequests": "leaves", "leaveBalances": "leaves", "leaveLedger": "leaves", "leavePolicy": "leaves",
-	"tasks": "tasks", "taskComments": "tasks", "selfRequests": "tasks",
+	"tasks": "tasks", "taskComments": "tasks", "dailyWorks": "tasks", "selfRequests": "tasks",
 	"payrollPeriods": "payroll", "payslips": "payroll", "payrollSettings": "payroll", "salaryPayments": "payroll",
 	"journalEntries": "payroll", "eosSettlements": "payroll",
 	"allowanceTypes": "compensation", "deductionTypes": "compensation", "employeeAllowances": "compensation",
@@ -346,6 +346,9 @@ def bootstrap(ctx):
 		"employees": merged,
 		"tasks": [t for t in s.get("tasks") or [] if (has_permission(user, "tasks", "view") and (not branch_id or not t.get("branchId") or t.get("branchId") == branch_id))
 		          or (user.get("employeeId") and t.get("employeeId") == user.get("employeeId"))],
+		"dailyWorks": [w for w in s.get("dailyWorks") or []
+		              if (has_permission(user, "tasks", "view") and (not branch_id or not w.get("branchId") or w.get("branchId") == branch_id))
+		              or (user.get("employeeId") and w.get("employeeId") == user.get("employeeId"))],
 		"selfRequests": list(reversed((s.get("selfRequests") or [])[-200:])) if has_permission(user, "tasks", "view")
 		else list(reversed([r for r in s.get("selfRequests") or [] if r.get("employeeId") == user.get("employeeId")][-50:])),
 		"users": [sanitize_user(u) for u in s.get("users") or []] if has_permission(user, "users", "view") else [],
@@ -1745,7 +1748,8 @@ def reports_export(ctx):
 
 # ═════════ الإشعارات ═════════
 def _visible_notifications(user, rows):
-	broad = has_permission(user, "employees", "view") or has_permission(user, "payroll", "view") or user.get("role") == "admin"
+	broad = (has_permission(user, "employees", "view") or has_permission(user, "payroll", "view")
+	         or has_permission(user, "tasks", "view") or user.get("role") == "admin")
 	if broad:
 		return rows
 	return [n for n in rows if not n.get("employeeId") or (user.get("employeeId") and n.get("employeeId") == user.get("employeeId"))]
@@ -1837,6 +1841,274 @@ def task_timeline(ctx, task_id):
 		raise ApiError("لا تملك صلاحية عرض هذه المهمة", 403)
 	comments = [c for c in s.get("taskComments") or [] if c.get("taskId") == task_id]
 	return {"data": {"task": task, "comments": comments}}
+
+
+# ═════════ الأعمال اليومية للموظفين ═════════
+DAILY_WORK_STATUS = {"assigned": "مسند", "accepted": "وافق عليه الموظف", "in_progress": "قيد التنفيذ",
+                     "completed": "بانتظار المراجعة", "approved": "مقبول", "rejected": "مرفوض",
+                     "cancelled": "ملغى"}
+DAILY_WORK_OPEN = ("assigned", "accepted", "in_progress")
+DAILY_WORK_PRIORITY = ("low", "normal", "high", "urgent")
+
+
+def _daily_work(state, work_id):
+	work = next((w for w in state.get("dailyWorks") or [] if w.get("id") == work_id), None)
+	if not work:
+		raise ApiError("العمل اليومي غير موجود", 404)
+	return work
+
+
+def _dw_manager(user):
+	"""مدير يرى ويسند كل الأعمال اليومية (أي دور غير الخدمة الذاتية لديه صلاحية المهام)."""
+	return has_permission(user, "tasks", "view") and not (ROLE_PRESETS.get(user.get("role")) or {}).get("selfOnly")
+
+
+def _dw_access(ctx, work):
+	"""صلاحية العمل اليومي: المدير أو الموظف المسند إليه فقط."""
+	is_manager = _dw_manager(ctx.user)
+	is_assignee = bool(ctx.user.get("employeeId")) and work.get("employeeId") == ctx.user.get("employeeId")
+	if not is_manager and not is_assignee:
+		raise ApiError("لا تملك صلاحية هذا العمل اليومي", 403)
+	return is_manager, is_assignee
+
+
+def _dw_notify(state, key, severity, title, message, employee_id=""):
+	engine.notify(state, {"key": key, "type": "daily_work", "severity": severity, "title": title,
+	                      "message": message, "link": "#/tasks", "employeeId": employee_id})
+
+
+def _dw_visible(ctx, work):
+	if _dw_manager(ctx.user):
+		return True
+	emp_id = ctx.user.get("employeeId") or ""
+	return bool(emp_id) and work.get("employeeId") == emp_id
+
+
+def _dw_match(work, ctx):
+	"""هل يطابق العمل اليومي فلاتر الطلب (المستخدمة في القائمة والملخص والتقارير)؟"""
+	query = ctx.query
+	from_d = date_only(query.get("from"))
+	to_d = date_only(query.get("to"))
+	day = date_only(work.get("workDate"))
+	if from_d and day and day < from_d:
+		return False
+	if to_d and day and day > to_d:
+		return False
+	employee = str(query.get("employeeId") or "").strip()
+	if employee and work.get("employeeId") != employee:
+		return False
+	status = str(query.get("status") or "").strip()
+	if status and work.get("status") != status:
+		return False
+	needle = str(query.get("search") or "").strip().lower()
+	if needle and needle not in json.dumps(work, ensure_ascii=False).lower():
+		return False
+	return True
+
+
+@route("GET", r"/daily-works")
+def daily_works_list(ctx):
+	rows = [w for w in ctx.state.get("dailyWorks") or [] if _dw_visible(ctx, w) and _dw_match(w, ctx)]
+	rows.sort(key=lambda w: (w.get("workDate") or "", w.get("createdAt") or ""), reverse=True)
+	return {"data": rows, "statuses": DAILY_WORK_STATUS, "isManager": _dw_manager(ctx.user)}
+
+
+@route("GET", r"/daily-works/summary")
+def daily_works_summary(ctx):
+	today = today_iso()
+	rows = [w for w in ctx.state.get("dailyWorks") or [] if _dw_visible(ctx, w) and _dw_match(w, ctx)]
+	counts = {key: 0 for key in DAILY_WORK_STATUS}
+	series = {}
+	per_employee = {}
+	today_rows = []
+	for work in rows:
+		status = work.get("status") or "assigned"
+		counts[status] = counts.get(status, 0) + 1
+		day = date_only(work.get("workDate")) or ""
+		series[day] = series.get(day, 0) + 1
+		if day == today:
+			today_rows.append(work)
+		emp = work.get("employeeId") or ""
+		bucket = per_employee.setdefault(emp, {"employeeId": emp, "employeeName": work.get("employeeName") or "",
+		                                       "total": 0, "done": 0, "pending": 0})
+		bucket["total"] += 1
+		if status in ("approved", "completed"):
+			bucket["done"] += 1
+		if status in DAILY_WORK_OPEN:
+			bucket["pending"] += 1
+	overdue = [w for w in rows if (w.get("status") or "") in DAILY_WORK_OPEN
+	           and date_only(w.get("dueDate")) and date_only(w["dueDate"]) < today]
+	partial = [w for w in rows if 0 < num(w.get("progress")) < 100
+	           and (w.get("status") or "") not in ("approved", "rejected", "cancelled")]
+	return {"data": {
+		"total": len(rows), "today": len(today_rows), "overdue": len(overdue), "partial": len(partial),
+		"pendingReview": counts.get("completed", 0), "approved": counts.get("approved", 0),
+		"rejected": counts.get("rejected", 0), "inProgress": counts.get("in_progress", 0),
+		"counts": counts, "statuses": DAILY_WORK_STATUS,
+		"series": [{"date": day, "count": count} for day, count in sorted(series.items())],
+		"employees": sorted(per_employee.values(), key=lambda r: (-r["total"], r["employeeName"])),
+	}}
+
+
+@route("POST", r"/daily-works", permission=("tasks", "add"))
+def daily_works_create(ctx):
+	body = ctx.body if isinstance(ctx.body, dict) else {}
+	title = str(body.get("title") or "").strip()
+	employee = engine.find_employee(ctx.state, body.get("employeeId") or "")
+	if not title:
+		raise ApiError("عنوان العمل مطلوب")
+	if not employee:
+		raise ApiError("الموظف المسند إليه غير موجود", 404)
+	ctx.scope_branch(employee.get("branchId"))
+	work_date = date_only(body.get("workDate")) or today_iso()
+	work = {
+		"id": uid("dw_"), "title": title,
+		"description": str(body.get("description") or "").strip(),
+		"employeeId": employee["id"], "employeeName": employee.get("name") or "",
+		"employeeNumber": employee.get("employeeNumber") or "",
+		"branchId": employee.get("branchId") or "", "departmentId": employee.get("departmentId") or "",
+		"workDate": work_date, "dueDate": date_only(body.get("dueDate")) or work_date,
+		"dueTime": body.get("dueTime") or "",
+		"priority": body.get("priority") if body.get("priority") in DAILY_WORK_PRIORITY else "normal",
+		"expectedHours": num(body.get("expectedHours")),
+		"requiresAcceptance": body.get("requiresAcceptance") is not False,
+		"notes": str(body.get("notes") or "").strip(),
+		"status": "assigned", "progress": 0,
+		"assignedById": ctx.user.get("id"), "assignedBy": ctx.user.get("name"),
+		"createdAt": engine._now(), "acceptedAt": "", "completedAt": "",
+		"employeeNote": "", "managerNote": "", "reviewedBy": "", "reviewedAt": "",
+	}
+	ctx.state.setdefault("dailyWorks", []).append(work)
+	_dw_notify(ctx.state, "dw-assign:%s" % work["id"], "info", "عمل يومي جديد",
+	           "%s — %s (%s)" % (title, work_date, work["assignedBy"]), employee["id"])
+	ctx.audit("create", "tasks", "dailyWorks", work["id"], "إسناد عمل يومي لـ %s" % work["employeeName"])
+	_commit(ctx)
+	return {"data": work, "message": "تم إسناد العمل اليومي وإشعار الموظف"}
+
+
+@route("PUT", r"/daily-works/(?P<work_id>[^/]+)", permission=("tasks", "edit"))
+def daily_works_update(ctx, work_id):
+	work = _daily_work(ctx.state, work_id)
+	body = ctx.body if isinstance(ctx.body, dict) else {}
+	if body.get("title") is not None and str(body["title"]).strip():
+		work["title"] = str(body["title"]).strip()
+	if body.get("description") is not None:
+		work["description"] = str(body.get("description") or "").strip()
+	if body.get("notes") is not None:
+		work["notes"] = str(body.get("notes") or "").strip()
+	if body.get("workDate"):
+		work["workDate"] = date_only(body["workDate"]) or work.get("workDate")
+	if body.get("dueDate"):
+		work["dueDate"] = date_only(body["dueDate"]) or work.get("dueDate")
+	if body.get("dueTime") is not None:
+		work["dueTime"] = body.get("dueTime") or ""
+	if body.get("priority") in DAILY_WORK_PRIORITY:
+		work["priority"] = body["priority"]
+	if body.get("expectedHours") is not None:
+		work["expectedHours"] = num(body.get("expectedHours"))
+	if body.get("requiresAcceptance") is not None:
+		work["requiresAcceptance"] = bool(body.get("requiresAcceptance"))
+	if body.get("employeeId") and body["employeeId"] != work.get("employeeId"):
+		employee = engine.find_employee(ctx.state, body["employeeId"])
+		if not employee:
+			raise ApiError("الموظف المسند إليه غير موجود", 404)
+		ctx.scope_branch(employee.get("branchId"))
+		work.update({"employeeId": employee["id"], "employeeName": employee.get("name") or "",
+		             "employeeNumber": employee.get("employeeNumber") or "",
+		             "branchId": employee.get("branchId") or "", "departmentId": employee.get("departmentId") or "",
+		             "status": "assigned", "progress": 0, "acceptedAt": "", "completedAt": ""})
+		_dw_notify(ctx.state, "dw-assign:%s:%s" % (work["id"], employee["id"]), "info", "عمل يومي جديد",
+		           "%s — %s" % (work["title"], work.get("workDate") or ""), employee["id"])
+	ctx.audit("update", "tasks", "dailyWorks", work_id, "تعديل عمل يومي لـ %s" % work.get("employeeName"))
+	_commit(ctx)
+	return {"data": work, "message": "تم حفظ العمل اليومي"}
+
+
+@route("DELETE", r"/daily-works/(?P<work_id>[^/]+)", permission=("tasks", "delete"))
+def daily_works_delete(ctx, work_id):
+	_daily_work(ctx.state, work_id)
+	ctx.state["dailyWorks"] = [w for w in ctx.state.get("dailyWorks") or [] if w.get("id") != work_id]
+	ctx.audit("delete", "tasks", "dailyWorks", work_id, "حذف عمل يومي")
+	_commit(ctx)
+	return {"ok": True, "message": "تم حذف العمل اليومي"}
+
+
+@route("POST", r"/daily-works/(?P<work_id>[^/]+)/accept")
+def daily_works_accept(ctx, work_id):
+	work = _daily_work(ctx.state, work_id)
+	is_manager, is_assignee = _dw_access(ctx, work)
+	if not is_assignee:
+		raise ApiError("الموافقة على العمل من حق الموظف المسند إليه فقط", 403)
+	if work.get("status") in ("approved", "rejected", "cancelled"):
+		raise ApiError("لا يمكن تعديل عمل مغلق")
+	work.update({"status": work.get("status") if work.get("status") == "in_progress" else "accepted",
+	             "acceptedAt": work.get("acceptedAt") or engine._now()})
+	_dw_notify(ctx.state, "dw-accept:%s" % work_id, "info", "وافق الموظف على العمل اليومي",
+	           "%s — %s" % (work.get("employeeName") or "", work.get("title") or ""))
+	ctx.audit("update", "tasks", "dailyWorks", work_id, "موافقة الموظف على العمل اليومي")
+	_commit(ctx)
+	return {"data": work, "message": "تم تسجيل موافقتك على العمل"}
+
+
+@route("POST", r"/daily-works/(?P<work_id>[^/]+)/progress")
+def daily_works_progress(ctx, work_id):
+	work = _daily_work(ctx.state, work_id)
+	_dw_access(ctx, work)
+	body = ctx.body if isinstance(ctx.body, dict) else {}
+	if work.get("status") in ("approved", "rejected", "cancelled"):
+		raise ApiError("لا يمكن تعديل عمل مغلق")
+	progress = max(0, min(100, round2(num(body.get("progress")))))
+	work["progress"] = progress
+	if progress >= 100:
+		work["status"] = "completed"
+		work["completedAt"] = work.get("completedAt") or engine._now()
+	else:
+		work["status"] = "in_progress" if progress > 0 else (work.get("status") or "assigned")
+	if body.get("note") is not None:
+		work["employeeNote"] = str(body.get("note") or "")[:1000]
+	work["updatedAt"] = engine._now()
+	ctx.audit("progress", "tasks", "dailyWorks", work_id, "تحديث إنجاز «%s» إلى %s%%" % (work.get("title"), progress))
+	_commit(ctx)
+	return {"data": work, "message": "تم تحديث نسبة الإنجاز"}
+
+
+@route("POST", r"/daily-works/(?P<work_id>[^/]+)/complete")
+def daily_works_complete(ctx, work_id):
+	work = _daily_work(ctx.state, work_id)
+	is_manager, is_assignee = _dw_access(ctx, work)
+	if work.get("status") in ("approved", "rejected", "cancelled"):
+		raise ApiError("هذا العمل مغلق بالفعل")
+	body = ctx.body if isinstance(ctx.body, dict) else {}
+	work.update({"status": "completed", "progress": 100, "completedAt": engine._now(),
+	             "employeeNote": str(body.get("note") or work.get("employeeNote") or "")[:1000],
+	             "completedBy": ctx.user.get("name") if is_manager and not is_assignee else ""})
+	_dw_notify(ctx.state, "dw-done:%s" % work_id, "success", "تم إنجاز عمل يومي",
+	           "%s — «%s»" % (work.get("employeeName") or "", work.get("title") or ""))
+	ctx.audit("update", "tasks", "dailyWorks", work_id, "إعلان إنجاز العمل اليومي")
+	_commit(ctx)
+	return {"data": work, "message": "تم إرسال إنجاز العمل إلى المدير"}
+
+
+@route("POST", r"/daily-works/(?P<work_id>[^/]+)/review", permission=("tasks", "edit"))
+def daily_works_review(ctx, work_id):
+	work = _daily_work(ctx.state, work_id)
+	body = ctx.body if isinstance(ctx.body, dict) else {}
+	status = body.get("status")
+	if status not in ("approved", "rejected", "cancelled"):
+		raise ApiError("حالة المراجعة غير صحيحة")
+	if work.get("status") in ("approved", "cancelled"):
+		raise ApiError("هذا العمل مغلق بالفعل")
+	work.update({"status": status, "managerNote": str(body.get("note") or "")[:1000],
+	             "reviewedBy": ctx.user.get("name"), "reviewedAt": engine._now(),
+	             "progress": 100 if status == "approved" else work.get("progress") or 0})
+	label = DAILY_WORK_STATUS.get(status, status)
+	_dw_notify(ctx.state, "dw-review:%s:%s" % (work_id, status), "success" if status == "approved" else "danger",
+	           "مراجعة العمل اليومي: %s" % label,
+	           "«%s» — %s" % (work.get("title") or "", work.get("managerNote") or label),
+	           work.get("employeeId") or "")
+	ctx.audit("update", "tasks", "dailyWorks", work_id, "مراجعة العمل اليومي: %s" % label)
+	_commit(ctx)
+	return {"data": work, "message": "تم %s العمل اليومي" % ("اعتماد" if status == "approved" else "تسجيل")}
 
 
 @route("GET", r"/self/overview")

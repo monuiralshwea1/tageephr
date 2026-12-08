@@ -56,6 +56,7 @@
         if (A.num(slip.absenceDeduction)) deductions.push({ name: `خصم غياب (${A.numFmt(slip.absentDays)} يوم)`, amount: slip.absenceDeduction });
         if (A.num(slip.unpaidLeaveDeduction)) deductions.push({ name: 'خصم إجازة غير مدفوعة', amount: slip.unpaidLeaveDeduction });
         if (A.num(slip.halfDayDeduction)) deductions.push({ name: 'خصم نصف يوم', amount: slip.halfDayDeduction });
+        if (A.num(slip.missingPunchDeduction)) deductions.push({ name: `خصم بصمات وتأكيد ناقصة (${A.numFmt(slip.missingPortion, 2)} يوم)`, amount: slip.missingPunchDeduction });
         if (A.num(slip.lateDeduction)) deductions.push({ name: `خصم تأخير (${A.numFmt(slip.lateMinutes)} دقيقة)`, amount: slip.lateDeduction });
         if (A.num(slip.earlyDeduction)) deductions.push({ name: 'خصم انصراف مبكر', amount: slip.earlyDeduction });
         if (A.num(slip.gosiEmployeeShare)) deductions.push({ name: 'التأمينات الاجتماعية — حصة الموظف', amount: slip.gosiEmployeeShare });
@@ -384,13 +385,20 @@
                             ${field('dailyWageBasis', 'أساس الأجر اليومي', 'select', { options: [{ value: 'monthly_30', label: 'الراتب ÷ 30' }, { value: 'working_days', label: 'الراتب ÷ أيام العمل' }] })}
                             <div class="form-section full"><h4>${A.icon('clock')} التأخير والغياب</h4></div>
                             ${field('lateDeductionMode', 'طريقة خصم التأخير', 'select', { options: [{ value: 'none', label: 'بدون خصم مالي' }, { value: 'per_minute', label: 'لكل دقيقة' }, { value: 'per_hour_block', label: 'لكل ساعة أو جزء منها' }] })}
-                            ${field('lateDeductionMultiplier', 'معامل خصم التأخير')}
+                            ${field('lateDeductionMultiplier', 'خصم كل دقيقة تأخير (1 = دقيقة بدقيقة، 1.5 = دقيقة ونصف، 2 = دقيقتين)', 'number', { step: '0.5' })}
                             ${field('lateDeductionMinimumMinutes', 'أقل دقائق تستوجب الخصم')}
-                            ${field('earlyDeductionEnabled', 'خصم الانصراف المبكر', 'checkbox', { text: 'مفعّل' })}
-                            ${field('halfDayDeductionFactor', 'نسبة خصم نصف اليوم')}
+                            ${field('earlyDeductionEnabled', 'خصم الانصراف المبكر بنفس معامل التأخير', 'checkbox', { text: 'مفعّل' })}
+                            ${field('halfDayDeductionFactor', 'خصم نصف اليوم (0.5 = نصف يوم من الأجر، 1 = يوم كامل)')}
                             ${field('unpaidLeaveDeduction', 'خصم الإجازة غير المدفوعة', 'checkbox', { text: 'مفعّل' })}
-                            ${field('absenceDeductionDays', 'أيام الخصم لكل يوم غياب')}
+                            ${field('absenceDeductionDays', 'خصم كل يوم غياب (1 = يوم بيوم، 2 = يوم بيومين، 0.5 = نصف يوم)')}
+                            ${field('missingPunchDeductionEnabled', 'خصم البصمات والتأكيد الناقص بأوزان الفترات', 'checkbox', { text: 'مفعّل' })}
+                            ${field('missingPunchDeductionFactor', 'أيام الخصم عن كل يوم بصمته أو تأكيده ناقص (1 = يوم بيوم)')}
                             ${field('skipLateDeductionForConvertedLeave', 'إلغاء الخصم المالي للتأخير المحوّل لإجازة', 'checkbox', { text: 'مفعّل' })}
+                            <div class="form-section full"><h4>${A.icon('fingerprint')} أوزان بصمات الفترة</h4></div>
+                            ${field('periodPunchWeightEntry', 'وزن بصمة الدخول % من حصة الفترة')}
+                            ${field('periodPunchWeightExit', 'وزن بصمة الخروج % من حصة الفترة')}
+                            ${field('periodConfirmWeight', 'وزن بصمة التأكيد % من حصة الفترة')}
+                            <div class="field full"><div class="help">مثال: دخول 38٪ + خروج 38٪ + تأكيد 24٪ = حصة الفترة كاملة. في الدوام ذي الفترتين تكون حصة كل فترة نصف يوم (0.5)، أي 0.19 دخول + 0.19 خروج + 0.12 تأكيد. تأكيد ناقص في فترة = خصم 0.12 من اليوم (بأجر اليوم × الأيام المحددة أعلاه)، وتأخر التأكيد داخل السماح ينقص وزن التأكيد بنسبته. الفترة غير المطالبة بالتأكيد تُعاد فيها الأوزان مناصفة بين الدخول والخروج.</div></div>
                             <div class="form-section full"><h4>${A.icon('plus')} العمل الإضافي</h4></div>
                             ${field('overtimeEnabled', 'احتساب الإضافي', 'checkbox', { text: 'مفعّل' })}
                             ${field('overtimeCountEarlyArrival', 'احتساب الحضور المبكر إضافيًا', 'checkbox', { text: 'مفعّل' })}
@@ -433,6 +441,9 @@
                         lateDeductionMinimumMinutes: num('lateDeductionMinimumMinutes'), earlyDeductionEnabled: chk('earlyDeductionEnabled'),
                         halfDayDeductionFactor: num('halfDayDeductionFactor'), unpaidLeaveDeduction: chk('unpaidLeaveDeduction'),
                         absenceDeductionDays: num('absenceDeductionDays'), skipLateDeductionForConvertedLeave: chk('skipLateDeductionForConvertedLeave'),
+                        missingPunchDeductionEnabled: chk('missingPunchDeductionEnabled'), missingPunchDeductionFactor: num('missingPunchDeductionFactor'),
+                        periodPunchWeightEntry: num('periodPunchWeightEntry'), periodPunchWeightExit: num('periodPunchWeightExit'),
+                        periodConfirmWeight: num('periodConfirmWeight'),
                         overtimeEnabled: chk('overtimeEnabled'), overtimeCountEarlyArrival: chk('overtimeCountEarlyArrival'),
                         overtimeCountLateDeparture: chk('overtimeCountLateDeparture'), overtimeMultiplier: num('overtimeMultiplier'),
                         overtimeHolidayMultiplier: num('overtimeHolidayMultiplier'), overtimeMinMinutes: num('overtimeMinMinutes'),
@@ -1772,11 +1783,13 @@
                 view.innerHTML = `<div class="alert warning">${A.icon('alert')}<div>لم يتم ربط حسابك بملف موظف. تواصل مع مدير الموارد البشرية لربط الحساب من شاشة المستخدمين.</div></div>`;
                 return;
             }
-            const [data, overviewRes, punchRes] = await Promise.all([
+            const [data, overviewRes, punchRes, worksRes] = await Promise.all([
                 A.get(`/employees/${employee.id}/profile`),
                 A.get('/self/overview').catch(() => ({ data: {} })),
-                A.get('/self/attendance/context').catch(() => ({ data: {} }))
+                A.get('/self/attendance/context').catch(() => ({ data: {} })),
+                A.get('/daily-works').catch(() => ({ data: [] }))
             ]);
+            const myWorks = worksRes.data || [];
             const overview = overviewRes.data || {};
             const punchCtx = punchRes.data || {};
             const geo = punchCtx.geo || {};
@@ -1853,6 +1866,22 @@
                         rows: myTasks,
                         actions: t => [{ title: 'تحديث الإنجاز', icon: 'checkCircle', action: 'selfTask' }],
                         empty: 'لا توجد مهام مسندة إليك'
+                    })}
+                </div>
+                <div class="card mt">
+                    <div class="card-head"><h3>أعمالي اليومية</h3><span class="spacer"></span><span class="small muted">${myWorks.length} عمل</span></div>
+                    ${A.table({
+                        columns: [
+                            { key: 'workDate', label: 'التاريخ', render: w => A.date(w.workDate) },
+                            { key: 'title', label: 'العمل', render: w => `<div><strong>${h(w.title)}</strong><div class="small muted">${h(w.description ? String(w.description).slice(0, 60) : '')}</div></div>` },
+                            { key: 'assignedBy', label: 'مسند من', render: w => h(w.assignedBy || '—') },
+                            { key: 'dueDate', label: 'الاستحقاق', render: w => `${A.date(w.dueDate)} ${h(w.dueTime || '')}` },
+                            { key: 'progress', label: 'الإنجاز', render: w => `<div class="task-progress"><div class="tp-track"><div class="tp-fill" style="width:${Math.max(0, Math.min(100, A.num(w.progress)))}%;background:var(--brand)"></div></div><span>${A.numFmt(w.progress)}%</span></div>` },
+                            { key: 'status', label: 'الحالة', render: w => A.badge(({ assigned: 'info', accepted: 'info', in_progress: 'warning', completed: 'purple', approved: 'success', rejected: 'danger' })[w.status] || '', ({ assigned: 'مسند', accepted: 'وافق عليه الموظف', in_progress: 'قيد التنفيذ', completed: 'بانتظار المراجعة', approved: 'مقبول', rejected: 'مرفوض', cancelled: 'ملغى' })[w.status] || w.status) }
+                        ],
+                        rows: myWorks,
+                        actions: w => [{ title: 'موافقة / إنجاز', icon: 'checkCircle', action: 'selfWork' }],
+                        empty: 'لا توجد أعمال يومية مسندة إليك'
                     })}
                 </div>
                 <div class="card mt">
@@ -2046,6 +2075,11 @@
                     const task = myTasks.find(t => t.id === id);
                     if (!task || !A.taskProgressModal) return A.toast('تعذر فتح المهمة', 'error');
                     A.taskProgressModal(task, () => A.route());
+                },
+                selfWork: id => {
+                    const work = myWorks.find(w => w.id === id);
+                    if (!work || !A.dailyWorkModal) return A.toast('تعذر فتح العمل اليومي', 'error');
+                    A.dailyWorkModal(work, () => A.route());
                 }
             });
         }
