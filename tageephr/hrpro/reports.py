@@ -34,6 +34,7 @@ REPORT_CATALOG = [
 	{"id": "tasks_report", "name": "تقرير المهام والإنجاز", "category": "tasks", "icon": "check", "description": "المهام المسندة للموظفين مع نسب الإنجاز والاستحقاق والمتأخرات"},
 	{"id": "daily_works", "name": "تقرير الأعمال اليومية", "category": "tasks", "icon": "checkCircle", "description": "الأعمال اليومية المسندة للموظفين وحالتها واعتماد المدير وملاحظاته"},
 	{"id": "daily_works_monthly", "name": "ملخص الأعمال اليومية الشهري", "category": "tasks", "icon": "chart", "description": "عدد الأعمال المنجزة والجزئية والمعلقة والمرفوضة لكل موظف خلال الفترة"},
+	{"id": "daily_works_aggregate", "name": "التقرير الإجمالي بالمهام", "category": "tasks", "icon": "chart", "description": "إجمالي عدد مرات تنفيذ كل مهمة لكل موظف خلال الفترة، مع الإرسال والتعقيبات"},
 	{"id": "self_requests", "name": "تقرير طلبات الموظفين", "category": "tasks", "icon": "list", "description": "طلبات السلف والشكاوى والمقترحات المقدمة من الخدمة الذاتية وحالتها"},
 ]
 
@@ -49,7 +50,10 @@ SOURCE_LABELS = {"system": "النظام", "fingerprint": "بصمة", "correctio
 LEAVE_REQUEST_STATUS = {"pending": "معلّق", "approved": "معتمد", "rejected": "مرفوض", "cancelled": "ملغي"}
 TASK_STATUS_LABELS = {"new": "جديدة", "in_progress": "قيد التنفيذ", "on_hold": "معلّقة", "completed": "مكتملة", "cancelled": "ملغاة"}
 DAILY_WORK_STATUS_LABELS = {"assigned": "مسند", "accepted": "وافق عليه الموظف", "in_progress": "قيد التنفيذ",
-                           "completed": "بانتظار المراجعة", "approved": "مقبول", "rejected": "مرفوض", "cancelled": "ملغى"}
+                           "completed": "بانتظار المراجعة", "not_done": "لم تتم", "approved": "مقبول",
+                           "rejected": "مرفوض", "cancelled": "ملغى"}
+DAILY_WORK_SOURCE_LABELS = {"assignment": "مهمة يومية", "additional": "مهمة إضافية"}
+DAILY_WORK_RESULT_LABELS = {"done": "تمت", "not_done": "لم تتم"}
 DAILY_WORK_PRIORITY_LABELS = {"low": "منخفضة", "normal": "عادية", "high": "عالية", "urgent": "عاجلة"}
 DAILY_WORK_OPEN = ("assigned", "accepted", "in_progress")
 REQUEST_TYPE_LABELS = {"leave": "طلب إجازة", "advance": "طلب سلفة", "complaint": "شكوى / ملاحظة", "other": "طلب عام"}
@@ -154,12 +158,25 @@ COLUMNS = {
 	                 column("statusLabel", "الحالة"), column("overdue", "متأخرة")],
 	"self_requests": [column("createdAt", "التاريخ", "datetime"), column("employeeName", "الموظف"), column("typeLabel", "النوع"),
 	                  column("subject", "الموضوع"), column("amount", "المبلغ", "money"), column("statusLabel", "الحالة")],
-	"daily_works": [column("workDate", "التاريخ", "date"), column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
-	                column("branchName", "الفرع"), column("departmentName", "القسم"), column("title", "العمل المكلف به"),
-	                column("assignedBy", "مسند من"), column("priorityLabel", "الأولوية"),
-	                column("dueDate", "الاستحقاق", "date"), column("dueTime", "الوقت"), column("statusLabel", "الحالة"),
-	                column("progress", "نسبة الإنجاز %", "number"), column("acceptedLabel", "موافقة الموظف"),
-	                column("employeeNote", "ملاحظة الموظف"), column("managerNote", "ملاحظة المدير")],
+	"daily_works": [column("workDate", "التاريخ", "date"), column("assignmentNo", "رمز التكليف"), column("entryNo", "رقم القيد"),
+	                column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
+	                column("branchName", "الفرع"), column("departmentName", "القسم"),
+	                column("taskCode", "رمز المهمة"), column("title", "العمل المكلف به"),
+	                column("sourceLabel", "المصدر"), column("assignedBy", "مسند من"), column("priorityLabel", "الأولوية"),
+	                column("startTime", "البداية"), column("endTime", "النهاية"),
+	                column("resultLabel", "النتيجة"), column("pledgeLabel", "التعهد على البصمة"),
+	                column("punchedLabel", "بصم اليوم"), column("submittedLabel", "الإرسال", "datetime"),
+	                column("statusLabel", "الحالة"), column("progress", "نسبة الإنجاز %", "number"),
+	                column("employeeNote", "ملاحظة الموظف"), column("managerNote", "تعقيب الإدارة"),
+	                column("reply", "رد الموظف"), column("commentsCount", "عدد التعقيبات", "number")],
+	"daily_works_aggregate": [column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
+	                          column("branchName", "الفرع"), column("taskCode", "رمز المهمة"),
+	                          column("taskName", "اسم المهمة"), column("sourceLabel", "المصدر"),
+	                          column("assignmentsCount", "عدد التكاليف", "number"),
+	                          column("assignmentNos", "رموز التكاليف"),
+	                          column("total", "إجمالي المهمة", "number"), column("done", "تمت", "number"),
+	                          column("notDone", "لم تتم", "number"), column("notSent", "لم يرسل", "number"),
+	                          column("withComments", "عليها تعقيبات", "number")],
 	"daily_works_monthly": [column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
 	                        column("branchName", "الفرع"), column("departmentName", "القسم"),
 	                        column("total", "إجمالي الأعمال", "number"), column("approved", "مقبولة", "number"),
@@ -646,18 +663,71 @@ def run_report(state, report_id, filters=None, columns=None):
 				continue
 			emp = employees.get(work.get("employeeId")) or {}
 			rows.append({
-				"workDate": day, "employeeNumber": work.get("employeeNumber") or emp.get("employeeNumber") or "",
+				"workDate": day, "assignmentNo": work.get("assignmentNo") or "",
+				"entryNo": work.get("no") or "",
+				"employeeNumber": work.get("employeeNumber") or emp.get("employeeNumber") or "",
 				"employeeName": work.get("employeeName") or emp.get("name") or "",
 				"branchName": (branches.get(work.get("branchId")) or {}).get("name") or "",
 				"departmentName": (departments.get(work.get("departmentId")) or {}).get("name") or "",
-				"title": work.get("title") or "", "assignedBy": work.get("assignedBy") or "",
+				"taskCode": work.get("taskCode") or "", "title": work.get("title") or "",
+				"sourceLabel": DAILY_WORK_SOURCE_LABELS.get(work.get("source"), "مهمة يومية"),
+				"assignedBy": work.get("assignedBy") or "",
 				"priorityLabel": DAILY_WORK_PRIORITY_LABELS.get(work.get("priority"), work.get("priority") or ""),
 				"dueDate": date_only(work.get("dueDate")), "dueTime": work.get("dueTime") or "",
+				"startTime": work.get("startTime") or "", "endTime": work.get("endTime") or "",
+				"resultLabel": DAILY_WORK_RESULT_LABELS.get(work.get("result"), ""),
+				"pledgeLabel": "نعم" if work.get("pledge") else "لا",
+				"punchedLabel": "نعم" if work.get("punched") else "لا",
+				"submittedLabel": str(work.get("submittedAt") or "").replace("T", " ")[:16],
 				"statusLabel": DAILY_WORK_STATUS_LABELS.get(work.get("status"), work.get("status") or ""),
 				"progress": round2(work.get("progress")),
 				"acceptedLabel": "نعم" if work.get("acceptedAt") else "لا",
 				"employeeNote": work.get("employeeNote") or "", "managerNote": work.get("managerNote") or "",
+				"reply": work.get("reply") or "", "commentsCount": len(work.get("comments") or []),
 			})
+
+	elif report_id == "daily_works_aggregate":
+		today = today_iso()
+		status_filter = str(filters.get("status") or "").strip()
+		task_filter = str(filters.get("taskTypeId") or "").strip()
+		only_missing = str(filters.get("missing") or "") in ("1", "true", "yes")
+		agg = {}
+		for work in state.get("dailyWorks") or []:
+			day = date_only(work.get("workDate")) or today
+			if day < frm or day > to or not keep(work.get("employeeId")):
+				continue
+			if status_filter and work.get("status") != status_filter:
+				continue
+			if task_filter and work.get("taskTypeId") != task_filter:
+				continue
+			if only_missing and work.get("submittedAt") and work.get("result") == "done":
+				continue
+			emp = employees.get(work.get("employeeId")) or {}
+			key = "%s|%s" % (work.get("employeeId"), work.get("taskTypeId") or work.get("title"))
+			item = agg.setdefault(key, {
+				"employeeNumber": work.get("employeeNumber") or emp.get("employeeNumber") or "",
+				"employeeName": work.get("employeeName") or emp.get("name") or "",
+				"branchName": (branches.get(work.get("branchId")) or {}).get("name") or "",
+				"taskCode": work.get("taskCode") or "", "taskName": work.get("title") or "",
+				"sourceLabel": DAILY_WORK_SOURCE_LABELS.get(work.get("source"), "مهمة يومية"),
+				"assignmentsCount": 0, "codes": set(),
+				"total": 0, "done": 0, "notDone": 0, "notSent": 0, "withComments": 0})
+			if work.get("assignmentNo"):
+				item["codes"].add(str(work["assignmentNo"]))
+			item["total"] += 1
+			if work.get("result") == "done":
+				item["done"] += 1
+			elif work.get("result") == "not_done":
+				item["notDone"] += 1
+			if not work.get("submittedAt"):
+				item["notSent"] += 1
+			if work.get("comments"):
+				item["withComments"] += 1
+		for item in agg.values():
+			codes = sorted(item.pop("codes"))
+			item["assignmentsCount"] = len(codes)
+			item["assignmentNos"] = "، ".join(codes)
+		rows.extend(sorted(agg.values(), key=lambda r: (-r["total"], r["employeeName"], r["taskName"])))
 
 	elif report_id == "daily_works_monthly":
 		today = today_iso()

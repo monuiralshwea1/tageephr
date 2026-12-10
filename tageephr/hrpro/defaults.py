@@ -18,7 +18,7 @@ COLLECTIONS = [
 	"lateConversions", "notifications", "auditLog", "reportTemplates",
 	"employeeDocuments", "payrollSettings", "leavePolicy", "documentTypes",
 	"eosSettlements", "approvalRequests",
-	"tasks", "taskComments", "dailyWorks", "selfRequests",
+	"tasks", "taskComments", "dailyWorks", "selfRequests", "taskTypes", "taskAssignments",
 	"employeeTransfers", "employeePromotions", "fingerprintCommands",
 	"selfCredentials",
 	"accounts", "vouchers", "currencies", "parties",

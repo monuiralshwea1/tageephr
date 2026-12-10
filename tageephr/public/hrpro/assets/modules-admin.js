@@ -862,7 +862,7 @@
     // التقارير
     // ═══════════════════════════════════════════════════════════
     A.registerModule('reports', {
-        render: async view => {
+        render: async (view, options = {}) => {
             const catalogRes = await A.get('/reports/catalog');
             const catalog = catalogRes.data || [];
             const columnsMap = catalogRes.columns || {};
@@ -870,8 +870,11 @@
             const [templatesRes, periodsRes] = await Promise.all([A.get('/collections/reportTemplates'), A.get('/collections/payrollPeriods')]);
             const templates = templatesRes.data || [];
             const periods = periodsRes.data || [];
+            const wantedReport = (options.query && options.query.get('report')) || '';
             const state = {
-                reportId: 'monthly_attendance', from: A.monthStart(), to: A.today(),
+                reportId: catalog.some(r => r.id === wantedReport) ? wantedReport : 'monthly_attendance',
+                from: (options.query && options.query.get('from')) || A.monthStart(),
+                to: (options.query && options.query.get('to')) || A.today(),
                 branchId: '', departmentId: '', employeeId: '', periodId: '',
                 columns: null, result: null
             };
@@ -1011,6 +1014,12 @@
                 run();
             }));
             document.getElementById('repRun').onclick = run;
+            // فتح التقرير المطلوب مباشرة عند الوصول من رابط مثل #/reports?report=daily_works
+            if (wantedReport && catalog.some(r => r.id === wantedReport)) {
+                document.getElementById('repSelect').value = state.reportId;
+                updateDesc();
+                run();
+            }
             const searchInput = document.getElementById('repSearch');
             if (searchInput) searchInput.oninput = e => { state.query = e.target.value; renderResult(); };
 

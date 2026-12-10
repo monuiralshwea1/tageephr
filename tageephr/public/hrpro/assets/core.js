@@ -330,6 +330,20 @@
             const selected = Array.isArray(value) ? value.map(String) : String(value || '').split(',').filter(Boolean);
             return `<div class="field ${cls}"><label>${escapeHtml(field.label)}</label><div class="checks">${(field.options || []).map(opt => `<label><input type="checkbox" name="${field.key}" value="${escapeHtml(opt.value)}" ${selected.includes(String(opt.value)) ? 'checked' : ''}>${escapeHtml(opt.label)}</label>`).join('')}</div>${help}</div>`;
         }
+        if (field.type === 'checksearch') {
+            const selected = Array.isArray(value) ? value.map(String) : String(value || '').split(',').filter(Boolean);
+            const options = field.options || [];
+            return `<div class="field full" data-checksearch="${escapeHtml(field.key)}">
+                <label>${escapeHtml(field.label)}</label>
+                <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                    <input type="search" class="search" data-cs-search placeholder="${escapeHtml(field.placeholder || 'ابحث بالاسم أو الرمز...')}" autocomplete="off">
+                    <label class="switch"><input type="checkbox" data-cs-all> تحديد الكل</label>
+                    <span class="small muted" data-cs-count></span>
+                </div>
+                <div class="checks" data-cs-list style="max-height:240px;overflow:auto">${options.map(opt => `<label data-cs-item data-text="${escapeHtml(opt.label)}"><input type="checkbox" name="${escapeHtml(field.key)}" value="${escapeHtml(opt.value)}" ${selected.includes(String(opt.value)) ? 'checked' : ''}>${escapeHtml(opt.label)}</label>`).join('')}</div>
+                ${help}
+            </div>`;
+        }
         if (field.type === 'select') {
             const options = (field.options || []).map(opt => {
                 const optValue = typeof opt === 'object' ? opt.value : opt;
@@ -344,6 +358,37 @@
         return `<div class="field ${cls}"><label for="f_${field.key}">${escapeHtml(field.label)}${field.required ? ' *' : ''}</label><input id="f_${field.key}" name="${field.key}" type="${field.type || 'text'}" value="${escapeHtml(value)}" placeholder="${escapeHtml(field.placeholder || '')}" ${field.min !== undefined ? `min="${field.min}"` : ''} ${field.max !== undefined ? `max="${field.max}"` : ''} ${field.step !== undefined ? `step="${field.step}"` : ''} ${required} ${field.disabled ? 'disabled' : ''}>${help}</div>`;
     }
 
+    // بحث داخل قائمة مربعات الاختيار (اختيار متعدد مع بحث)
+    App.bindCheckSearch = root => {
+        (root || document).querySelectorAll('[data-checksearch]').forEach(box => {
+            const key = box.getAttribute('data-checksearch');
+            const search = box.querySelector('[data-cs-search]');
+            const all = box.querySelector('[data-cs-all]');
+            const count = box.querySelector('[data-cs-count]');
+            const items = () => Array.from(box.querySelectorAll('[data-cs-item]'));
+            const boxes = () => Array.from(box.querySelectorAll(`input[name="${key}"]`));
+            const refresh = () => {
+                if (count) count.textContent = `${boxes().filter(el => el.checked).length} محدد من ${boxes().length}`;
+            };
+            if (search) search.oninput = () => {
+                const q = search.value.trim().toLowerCase();
+                items().forEach(item => {
+                    const text = (item.getAttribute('data-text') || item.textContent || '').toLowerCase();
+                    item.style.display = !q || text.includes(q) ? '' : 'none';
+                });
+            };
+            if (all) all.onchange = () => {
+                items().filter(item => item.style.display !== 'none').forEach(item => {
+                    const cb = item.querySelector('input[type="checkbox"]');
+                    if (cb) cb.checked = all.checked;
+                });
+                refresh();
+            };
+            box.addEventListener('change', refresh);
+            refresh();
+        });
+    };
+
     App.formModal = ({ title, fields = [], values = {}, submitLabel = 'حفظ', size = '', onSubmit, footerExtra = '', onOpen, dismissable = true, showCancel = true }) => {
         const body = `<form id="modalForm" class="form-grid">${fields.map(f => fieldHtml(f, values)).join('')}<div class="full" id="modalFormError" style="color:var(--danger);font-size:12.5px;display:none"></div></form>`;
         const modal = App.rawModal({
@@ -354,19 +399,20 @@
                 const errorEl = root.querySelector('#modalFormError');
                 const submitBtn = root.querySelector('#modalSubmit');
                 if (onOpen) onOpen(root, close, form);
+                App.bindCheckSearch(form);
                 const submit = async () => {
                     const data = {};
                     for (const field of fields) {
                         if (field.type === 'section' || field.type === 'html' || !field.key) continue;
                         if (field.type === 'checkbox') data[field.key] = !!form.querySelector(`[name="${field.key}"]`)?.checked;
-                        else if (field.type === 'checks') data[field.key] = Array.from(form.querySelectorAll(`[name="${field.key}"]:checked`)).map(el => el.value);
+                        else if (field.type === 'checks' || field.type === 'checksearch') data[field.key] = Array.from(form.querySelectorAll(`[name="${field.key}"]:checked`)).map(el => el.value);
                         else {
                             const el = form.querySelector(`[name="${field.key}"]`);
                             data[field.key] = el ? el.value : '';
                             if (field.type === 'number' && data[field.key] !== '') data[field.key] = parseFloat(data[field.key]);
                         }
                     }
-                    const missing = fields.filter(f => f.required && f.type !== 'section' && f.type !== 'html' && f.type !== 'checkbox' && f.type !== 'checks' && !String(data[f.key] ?? '').trim());
+                    const missing = fields.filter(f => f.required && !['section', 'html', 'checkbox', 'checks', 'checksearch'].includes(f.type) && !String(data[f.key] ?? '').trim());
                     if (missing.length) {
                         errorEl.textContent = `الحقول المطلوبة: ${missing.map(f => f.label).join('، ')}`;
                         errorEl.style.display = 'block';
@@ -1033,7 +1079,9 @@
 
     App.route = async () => {
         const hash = (location.hash || '#/dashboard').replace(/^#\/?/, '');
-        const [pathPart, ...rest] = hash.split('/');
+        const [pathOnly, rawQuery] = hash.split('?');
+        App.query = new URLSearchParams(rawQuery || '');
+        const [pathPart, ...rest] = pathOnly.split('/');
         const accessible = App.routes.filter(r => !r.permission || App.can(r.permission, 'view'));
         const route = App.routes.find(r => r.path === pathPart)
             || accessible.find(r => r.path === 'dashboard')
@@ -1055,7 +1103,7 @@
         }
         view.innerHTML = `<div class="empty"><div class="spinner" style="border-color:var(--line);border-top-color:var(--brand)"></div></div>`;
         try {
-            await module.render(view, { params: rest, route });
+            await module.render(view, { params: rest, route, query: App.query });
             App.enhanceSelects(view);
         } catch (err) {
             view.innerHTML = `<div class="alert danger">${App.icon('alert')}<div>${escapeHtml(err.message)}</div></div>`;
