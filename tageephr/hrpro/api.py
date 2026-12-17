@@ -13,7 +13,8 @@ from datetime import datetime, timedelta
 import frappe
 from frappe import _
 
-from . import accounting, engine, files, reports, store
+# ── إضافة 2026-12-14: وحدة السحب المباشر من أجهزة البصمة (بدون وسيط) ──
+from . import accounting, biometric_direct, engine, files, reports, store
 from .defaults import DEFAULT_SETTINGS, LEVELS, MODULES, ROLE_PRESETS
 from .utils import (
 	date_only, hash_password, is_legacy_plain, month_range, num, pad2, round2, sign_token,
@@ -946,14 +947,90 @@ def _device_key_ok(ctx):
 	return bool(provided) and str(provided) == str(configured)
 
 
-@route("POST", r"/fingerprint/devices/(?P<device_id>[^/]+)/test", permission=("attendance", "edit"))
-def fingerprint_test_device(ctx, device_id):
-	device = next((d for d in ctx.state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
+# ═════════════ تعديل 2026-12-14: اختبار اتصال حقيقي للطريقتين ═════════════
+# الكود الأصلي معطّل (محفوظ للرجوع إليه فقط). كان يحفظ الاختبار دون فحص الجهاز.
+# @route("POST", r"/fingerprint/devices/(?P<device_id>[^/]+)/test", permission=("attendance", "edit"))
+# def fingerprint_test_device(ctx, device_id):
+# 	device = next((d for d in ctx.state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
+# 	if not device:
+# 		raise ApiError("الجهاز غير موجود", 404)
+# 	device["lastTestAt"] = engine._now()
+# 	_commit(ctx)
+# 	return {"data": {"connected": True, "message": "تم حفظ اختبار الاتصال. التكامل المباشر يحتاج وسيط ADMS/Push"}}
+
+
+def _fingerprint_device(state, device_id):
+	device = next((d for d in state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
 	if not device:
 		raise ApiError("الجهاز غير موجود", 404)
+	return device
+
+
+@route("POST", r"/fingerprint/devices/(?P<device_id>[^/]+)/test", permission=("attendance", "edit"))
+def fingerprint_test_device(ctx, device_id):
+	"""اختبار الاتصال: فحص شبكي حقيقي في وضع السحب المباشر، وفحص آخر إشارة في وضع الوسيط."""
+	device = _fingerprint_device(ctx.state, device_id)
 	device["lastTestAt"] = engine._now()
+	if biometric_direct.is_direct(device):
+		try:
+			info = biometric_direct.probe(device)
+		except Exception as error:
+			device.update({"status": "offline", "lastTestMessage": biometric_direct.describe_error(device, error)})
+			_commit(ctx)
+			raise ApiError(biometric_direct.describe_error(device, error))
+		device.update({"status": "online", "lastSeen": engine._now(), "serial": info["serial"],
+		               "deviceEmployeeCount": info["employeeCount"], "lastTestMessage": info["message"]})
+		_commit(ctx)
+		return {"data": info, "message": info["message"]}
+
+	# الطريقة الأولى (تطبيق الوسيط): لا يمكن فحص الشبكة من السيرفر، نعرض آخر إشارة
+	last_seen = str(device.get("lastSeen") or "")
+	message = ("وسيط الفرع متصل — آخر إشارة: %s" % last_seen[:16].replace("T", " ")) if last_seen else \
+	          "لم تصل إشارة من وسيط الفرع بعد. شغّل تطبيق الوسيط في الفرع أو بدّل الجهاز إلى السحب المباشر."
+	device["lastTestMessage"] = message
 	_commit(ctx)
-	return {"data": {"connected": True, "message": "تم حفظ اختبار الاتصال. التكامل المباشر يحتاج وسيط ADMS/Push"}}
+	return {"data": {"connected": bool(last_seen), "lastSeen": last_seen, "message": message}, "message": message}
+
+
+@route("POST", r"/fingerprint/devices/(?P<device_id>[^/]+)/pull", permission=("attendance", "edit"))
+def fingerprint_pull_device(ctx, device_id):
+	"""سحب بصمات الجهاز الآن من السيرفر مباشرة (بدون تطبيق وسيط).
+
+	body اختياري: fromDate و toDate و employee (رقم الموظف أو اسمه).
+	بدونها: سحب تلقائي من آخر سحب إلى اليوم (مزامنة فورية).
+	"""
+	device = _fingerprint_device(ctx.state, device_id)
+	if not biometric_direct.is_direct(device):
+		raise ApiError("هذا الجهاز على طريقة الوسيط. اختر «السحب المباشر من السيرفر» في إعدادات الجهاز أولاً.")
+	body = ctx.body or {}
+	if device.get("pullRunning") and not biometric_direct.pull_running(device):
+		device["pullRunning"] = False  # علامة قديمة من سحب انقطع (إعادة تشغيل السيرفر)
+	if biometric_direct.pull_running(device):
+		return {"data": {"running": True},
+		        "message": "السحب يعمل بالفعل لهذا الجهاز — النتيجة تظهر في عمود آخر سحب."}
+	# إضافة 2026-12-14: الاستيراد الطويل يعمل في الخلفية حتى لا تتجمد الشاشة
+	if body.get("background"):
+		device.update({"pullRunning": True, "pullStartedAt": engine._now(),
+		               "lastPullMessage": "جارٍ السحب من الجهاز…"})
+		_commit(ctx)
+		from . import tasks
+		tasks.start_device_pull_background(device_id, body.get("fromDate"), body.get("toDate"),
+		                                   body.get("employee"))
+		return {"data": {"queued": True},
+		        "message": "بدأ السحب في الخلفية — يمكنك متابعة العمل. النتيجة تظهر في عمود آخر سحب."}
+	incremental = not (body.get("fromDate") or body.get("toDate") or body.get("employee"))
+	try:
+		result = biometric_direct.pull(ctx.state, device, since=body.get("fromDate"), until=body.get("toDate"),
+		                               employee=body.get("employee"), incremental=incremental)
+	except Exception as error:
+		_commit(ctx)
+		raise ApiError(str(error))
+	if result.get("added"):
+		ctx.audit("pull", "attendance", "fingerprintDevices", device_id,
+		          "سحب مباشر %s ← %s: %s بصمة، أُضيف %s" % (result["fromDate"], result["toDate"],
+		                                                  result.get("total", 0), result["added"]))
+	_commit(ctx)
+	return {"data": result, "message": result["message"]}
 
 
 @route("POST", r"/fingerprint/punches", auth=False)

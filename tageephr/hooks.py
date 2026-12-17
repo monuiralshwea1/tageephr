@@ -272,6 +272,14 @@ scheduler_events = {
 		"0 7 * * *": [
 			"tageephr.hrpro.tasks.auto_generate_payslips",
 		],
+		# إضافة 2026-12-14: سحب بصمات الأجهزة المربوطة مباشرة (بدون وسيط) كل 10 دقائق
+		"*/10 * * * *": [
+			"tageephr.hrpro.tasks.pull_direct_biometric_devices",
+		],
+		# إضافة 2026-12-14: مزامنة فورية كل دقيقة للأجهزة المباشرة المفعّلة
+		"* * * * *": [
+			"tageephr.hrpro.tasks.pull_live_biometric_devices",
+		],
 	},
 	"daily": [
 		"tageephr.hrpro.tasks.daily_backup",

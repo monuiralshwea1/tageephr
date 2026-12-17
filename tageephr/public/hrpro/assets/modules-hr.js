@@ -1270,7 +1270,7 @@
                     <div class="toolbar" style="padding:0 0 14px;border:0">
                         <input type="date" id="attFrom" value="${filters.from}"><span class="small muted">إلى</span><input type="date" id="attTo" value="${filters.to}">
                         <select id="attBranch"><option value="">كل الفروع</option>${A.options.branches().map(o => `<option value="${h(o.value)}" ${filters.branchId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
-                        <select id="attEmp"><option value="">كل الموظفين</option>${A.options.employees().map(o => `<option value="${h(o.value)}" ${filters.employeeId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                        <select id="attEmp"><option value="">كل الموظفين</option>${A.options.employees(filters.branchId).map(o => `<option value="${h(o.value)}" ${filters.employeeId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
                         <select id="attStatus"><option value="">كل الحالات</option>${['present', 'late', 'absent', 'leave', 'half_day', 'missing_punch'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${A.statusLabel(s)}</option>`).join('')}</select>
                         <select id="attShift"><option value="">كل الدوامات</option>${A.options.shifts().map(o => `<option value="${h(o.value)}" ${filters.shiftId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
                         <span class="grow"></span>
@@ -1296,7 +1296,18 @@
                         ] : [],
                         empty: 'لا توجد سجلات حضور للفترة المحددة — اضغط «معالجة الفترة» لاحتسابها من البصمات'
                     })}`;
-                const apply = () => { filters.from = document.getElementById('attFrom').value; filters.to = document.getElementById('attTo').value; filters.branchId = document.getElementById('attBranch').value; filters.employeeId = document.getElementById('attEmp').value; filters.status = document.getElementById('attStatus').value; filters.shiftId = document.getElementById('attShift').value; renderDaily(); };
+                const apply = () => {
+                    filters.from = document.getElementById('attFrom').value;
+                    filters.to = document.getElementById('attTo').value;
+                    const branch = document.getElementById('attBranch').value;
+                    const branchChanged = branch !== filters.branchId;
+                    filters.branchId = branch;
+                    // تغيير الفرع يصفّر الموظف: القائمة تعرض موظفي الفرع فقط
+                    filters.employeeId = branchChanged ? '' : document.getElementById('attEmp').value;
+                    filters.status = document.getElementById('attStatus').value;
+                    filters.shiftId = document.getElementById('attShift').value;
+                    renderDaily();
+                };
                 ['attFrom', 'attTo', 'attBranch', 'attEmp', 'attStatus', 'attShift'].forEach(id => { const el = document.getElementById(id); if (el) el.onchange = apply; });
                 const processBtn = document.getElementById('attProcess');
                 if (processBtn) processBtn.onclick = async () => {
@@ -1467,6 +1478,104 @@
                 });
             };
 
+            // ── إضافة 2026-12-14: استيراد بصمات بفترة وموظف محددين + مزامنة فورية ──
+            const dayOffset = days => {
+                const d = new Date(); d.setDate(d.getDate() - days);
+                return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            };
+            const importPresets = { month: 'من بداية الشهر إلى اليوم', year: 'من بداية السنة إلى اليوم', last30: 'آخر 30 يومًا', today: 'اليوم فقط', custom: 'فترة مخصصة' };
+            const presetRange = key => ({
+                month: [A.monthStart(), A.today()],
+                year: [A.today().slice(0, 4) + '-01-01', A.today()],
+                last30: [dayOffset(29), A.today()],
+                today: [A.today(), A.today()]
+            })[key] || null;
+            const pullDevice = (id, body) => A.post(`/fingerprint/devices/${id}/pull`, body || {});
+            const pullResult = res => (res && res.data) || {};
+
+            // ── إضافة 2026-12-14: انتظار سحب طويل يعمل في الخلفية بلا تعليق الشاشة ──
+            const waitForDevice = async (id, resultEl) => {
+                for (let attempt = 0; attempt < 200; attempt++) {
+                    await new Promise(done => setTimeout(done, 3000));
+                    if (resultEl && !resultEl.isConnected) return null;
+                    try {
+                        const res = await A.get('/collections/fingerprintDevices');
+                        const row = (res.data || []).find(d => d.id === id);
+                        if (row && !row.pullRunning) { store.devices = null; return row; }
+                    } catch (err) { /* أعد المحاولة في الدورة التالية */ }
+                    if (resultEl) resultEl.innerHTML = 'جارٍ السحب من الجهاز… يمكنك متابعة العمل في شاشة أخرى.';
+                }
+                return null;
+            };
+
+            const importDialog = device => {
+                const branchEmployees = A.options.employees(device.branchId);
+                const employeeOptions = branchEmployees.length ? branchEmployees : A.options.employees();
+                const modal = A.rawModal({
+                    title: 'استيراد بصمات — ' + (device.name || device.deviceIp), size: 'md',
+                    body: `<div class="form-grid">
+                        <div class="field full"><label>الفترة</label><select id="impPreset">${Object.entries(importPresets).map(([v, l]) => `<option value="${v}" ${v === 'month' ? 'selected' : ''}>${h(l)}</option>`).join('')}</select></div>
+                        <div class="field"><label>من تاريخ</label><input type="date" id="impFrom" value="${A.monthStart()}"></div>
+                        <div class="field"><label>إلى تاريخ</label><input type="date" id="impTo" value="${A.today()}"></div>
+                        <div class="field full"><label>الموظف (اختياري)</label><select id="impEmp"><option value="">كل الموظفين</option>${employeeOptions.map(o => `<option value="${h(o.value)}">${h(o.label)}</option>`).join('')}</select><div class="help">قائمة موظفي فرع الجهاز فقط: ${h(A.branchName(device.branchId) || 'كل الفروع')}</div></div>
+                        <div class="full small muted" id="impResult">يُقرأ من الجهاز ويُضاف الجديد فقط — لا تكرار.</div>
+                    </div>`,
+                    footer: `<button class="btn btn-primary" id="impGo">${A.icon('download')} سحب البصمات</button><button class="btn" data-close>إغلاق</button>`
+                });
+                const from = modal.querySelector('#impFrom');
+                const to = modal.querySelector('#impTo');
+                const resultEl = modal.querySelector('#impResult');
+                const go = modal.querySelector('#impGo');
+                modal.querySelector('#impPreset').onchange = event => {
+                    const range = presetRange(event.target.value);
+                    if (range) { from.value = range[0]; to.value = range[1]; }
+                };
+                go.onclick = async () => {
+                    if (!from.value || !to.value) { resultEl.innerHTML = '<span style="color:var(--danger)">حدّد التاريخين</span>'; return; }
+                    go.disabled = true;
+                    resultEl.innerHTML = 'جارٍ القراءة من الجهاز… الفترة الطويلة قد تستغرق دقائق.';
+                    try {
+                        const background = from.value !== to.value;
+                        const r = await pullDevice(device.id, { fromDate: from.value, toDate: to.value,
+                            employee: modal.querySelector('#impEmp').value, background });
+                        if (pullResult(r).queued) {
+                            resultEl.innerHTML = `<div class="alert success">${h(r.message || 'بدأ السحب')}</div>`;
+                            A.toast('بدأ السحب في الخلفية — يمكنك متابعة العمل');
+                            const row = await waitForDevice(device.id, resultEl);
+                            if (!row) { resultEl.innerHTML = '<div class="alert danger">لم تنته العملية بعد — راجع عمود آخر سحب في الجدول.</div>'; return; }
+                            resultEl.innerHTML = `<div class="alert ${row.lastPullStatus === 'error' ? 'danger' : 'success'}">${h(row.lastPullMessage || 'انتهى السحب')}</div>`;
+                        } else {
+                            const d = pullResult(r);
+                            resultEl.innerHTML = `<div class="alert success">${h(r.message || 'تم السحب')}</div><div class="small muted">فُحصت ${A.numFmt(d.total)} • جديد ${A.numFmt(d.added)} • متجاهل ${A.numFmt(d.skipped)}</div>`;
+                        }
+                        store.punches = null; store.daily.clear();
+                        loadDevices(true); renderDevices(true);
+                    } catch (err) { resultEl.innerHTML = `<div class="alert danger">${h(err.message)}</div>`; }
+                    finally { go.disabled = false; }
+                };
+            };
+
+            // مزامنة فورية: أثناء فتح الشاشة يُسأل الجهاز كل 12 ثانية عن بصمات جديدة
+            let liveTimer = null;
+            const stopLiveSync = () => { if (liveTimer) clearInterval(liveTimer); liveTimer = null; };
+            const startLiveSync = (rows, pane) => {
+                stopLiveSync();
+                const devices = (rows || []).filter(d => d.syncMode === 'direct' && d.enabled !== false && d.liveSync !== false && !d.pullRunning);
+                if (!devices.length) return;
+                liveTimer = setInterval(async () => {
+                    if (!pane.isConnected) { stopLiveSync(); return; }
+                    let added = 0;
+                    for (const d of devices) {
+                        try { added += A.num(pullResult(await pullDevice(d.id)).added); } catch (err) { /* صامت: يظهر الخطأ في عمود الحالة */ }
+                    }
+                    if (added) {
+                        A.toast(`وصلت ${A.numFmt(added)} بصمة جديدة`);
+                        store.punches = null; store.daily.clear();
+                        loadDevices(true); renderDevices(true);
+                    }
+                }, 12000);
+            };
+
             const renderDevices = async (force = false) => {
                 const token = startPaint();
                 if (!store.devices) paint(token, A.loading());
@@ -1475,10 +1584,11 @@
                 const rows = store.devices;
                 pane.innerHTML = `
                     <div class="toolbar" style="padding:0 0 14px;border:0">
-                        <div class="alert" style="flex:1">${A.icon('router')}<div>لربط الأجهزة استخدم واجهة الاستقبال <code dir="ltr">POST /api/fingerprint/receive</code> عبر وسيط ADMS/Push، أو أرسل السجلات دفعة واحدة مع معرّف كل موظف.</div></div>
+                        <div class="alert" style="flex:1">${A.icon('router')}<div><strong>طريقتان للربط:</strong> (١) تطبيق الوسيط في الفرع يدفع البصمات إلى النظام كما هو معمول الآن، أو (٢) السحب المباشر: يقرأ السيرفر البصمات من الجهاز عبر عنوان IP محلي/ثابت أو VPN والمنفذ 4370. اختر الطريقة داخل بيانات كل جهاز.</div></div>
                         <button class="btn btn-primary" id="devAdd">${A.icon('plus')} جهاز</button>
                     </div>
                     ${A.table({
+                        /* ───── الكود الأصلي (معطّل) — أعمد البيان القديمة ─────
                         columns: [
                             { key: 'name', label: 'الجهاز', render: d => `<strong>${h(d.name || d.deviceIp)}</strong><br><span class="small muted">${h(d.deviceType || '')}</span>` },
                             { key: 'branchName', label: 'الفرع', render: d => h(A.branchName(d.branchId)) },
@@ -1494,10 +1604,44 @@
                             { title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }
                         ],
                         empty: 'لم تُسجّل أجهزة بصمة بعد'
+                        ───── نهاية الكود الأصلي ───── */
+                        // ── إضافة 2026-12-14: أعمدة الطريقتين والاتصال المباشر ──
+                        columns: [
+                            { key: 'name', label: 'الجهاز', render: d => `<strong>${h(d.name || d.deviceIp)}</strong><br><span class="small muted">${h(d.deviceType || '')}</span>` },
+                            { key: 'branchName', label: 'الفرع', render: d => h(A.branchName(d.branchId)) },
+                            { key: 'syncMode', label: 'طريقة الربط', render: d => d.syncMode === 'direct'
+                                ? `${A.badge('info', 'سحب مباشر')}${d.liveSync !== false ? ' <span class="small muted">فوري</span>' : ''}`
+                                : A.badge('', 'وسيط الفرع') },
+                            { key: 'address', label: 'العنوان', render: d => `<span dir="ltr">${h(d.remoteHost || d.deviceIp)}:${h(d.remotePort || d.devicePort || 4370)}</span>` },
+                            { key: 'status', label: 'الحالة', render: d => A.badge(d.status === 'online' ? 'active' : 'inactive', d.status === 'online' ? 'متصل' : 'غير متصل') },
+                            { key: 'lastPullAt', label: 'آخر سحب', render: d => d.lastPullAt ? A.dateTime(d.lastPullAt) : (d.lastSeen ? A.dateTime(d.lastSeen) : '—') },
+                            { key: 'totalRecords', label: 'سجلات', align: 'left', render: d => A.numFmt(d.totalRecords) }
+                        ],
+                        rows,
+                        actions: d => [
+                            { title: 'اختبار الاتصال', icon: 'refresh', action: 'test' },
+                            ...(d.syncMode === 'direct' ? [
+                                { title: 'سحب البصمات الآن', icon: 'download', action: 'pull' },
+                                { title: 'استيراد بفترة أو موظف', icon: 'filter', action: 'import' }
+                            ] : []),
+                            { title: 'تعديل', icon: 'edit', action: 'edit' },
+                            { title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }
+                        ],
+                        empty: 'لم تُسجّل أجهزة بصمة بعد'
                     })}`;
                 const add = document.getElementById('devAdd');
                 if (add) add.onclick = () => deviceForm(null);
                 A.bindActions({
+                    // ── إضافة 2026-12-14: سحب فوري للبصمات من الجهاز عبر السيرفر ──
+                    pull: async id => {
+                        try {
+                            const r = await pullDevice(id);
+                            A.toast(r.message || 'تم السحب');
+                            store.punches = null; store.daily.clear();
+                            renderDevices(true);
+                        } catch (err) { A.toast(err.message, 'error'); }
+                    },
+                    import: id => importDialog(rows.find(d => d.id === id)),
                     test: async id => { try { const r = await A.post(`/fingerprint/devices/${id}/test`); A.toast(r.data.message); } catch (err) { A.toast(err.message, 'error'); } },
                     edit: id => deviceForm(rows.find(d => d.id === id)),
                     del: async id => {
@@ -1505,7 +1649,9 @@
                         await A.del('/collections/fingerprintDevices/' + id); A.toast('تم الحذف'); renderDevices(true);
                     }
                 });
+                startLiveSync(rows, pane);
             };
+            /* ───── الكود الأصلي لنموذج الجهاز (معطّل) — محفوظ للرجوع إليه ─────
             const deviceForm = device => A.formModal({
                 title: device ? 'تعديل جهاز' : 'جهاز بصمة جديد',
                 fields: [
@@ -1524,8 +1670,65 @@
                     A.closeModal(); A.toast('تم حفظ الجهاز'); renderDevices(true);
                 }
             });
+            ───── نهاية الكود الأصلي ───── */
+
+            // ── إضافة 2026-12-14: نموذج الجهاز يدعم طريقتين للربط ──
+            const deviceForm = device => A.formModal({
+                title: device ? 'تعديل جهاز' : 'جهاز بصمة جديد',
+                fields: [
+                    { key: 'name', label: 'اسم الجهاز', required: true },
+                    { key: 'branchId', label: 'الفرع', type: 'select', options: A.options.branches(), required: true },
+                    { key: 'deviceType', label: 'النوع', type: 'select', options: ['zkteco', 'hikvision', 'anviz', 'suprema', 'other'].map(v => ({ value: v, label: v })) },
+                    { key: 'syncMode', label: 'طريقة الربط بالنظام', type: 'select', options: [
+                        { value: 'push', label: '١) تطبيق الوسيط في الفرع (الطريقة الحالية)' },
+                        { value: 'direct', label: '٢) سحب مباشر من السيرفر (بدون وسيط)' }
+                    ], help: 'الطريقة الحالية تبقى تعمل كما هي. اختر السحب المباشر لربط الجهاز بنفسه عبر الشبكة.' },
+                    { key: 'deviceIp', label: 'عنوان IP المحلي للجهاز', help: 'مثال: 192.168.0.14' },
+                    { key: 'devicePort', label: 'منفذ الجهاز المحلي', type: 'number', default: 4370 },
+                    { key: 'remoteHost', label: 'عنوان VPN أو IP الثابت (اختياري)', help: 'إن كان الفرع بعيدًا: عنوان الجهاز عبر VPN أو عنوان الفرع الثابت' },
+                    { key: 'remotePort', label: 'منفذ IP الثابت / تمرير المنفذ (اختياري)', type: 'number' },
+                    { key: 'devicePassword', label: 'كلمة مرور الاتصال بالجهاز (Comm Key)', help: 'اتركها فارغة إن لم يكن للجهاز كلمة مرور' },
+                    { key: 'transport', label: 'نوع النقل', type: 'select', options: [{ value: 'udp', label: 'UDP (الأكثر شيوعًا)' }, { value: 'tcp', label: 'TCP' }] },
+                    { key: 'pullEnabled', label: 'سحب تلقائي مجدول', type: 'checkbox', default: true },
+                    { key: 'liveSync', label: 'مزامنة فورية (تظهر البصمة خلال دقيقة)', type: 'checkbox', default: true },
+                    { key: 'enabled', label: 'مفعّل', type: 'checkbox', default: true },
+                    { type: 'section', label: 'استيراد بصمات سابقة', icon: 'download' },
+                    { type: 'html', html: '<div class="small muted">يُستورد مرة واحدة عند الحفظ. الافتراضي من بداية الشهر إلى اليوم — غيّره لأي فترة أطول.</div>' },
+                    { key: 'importFrom', label: 'من تاريخ', type: 'date', default: A.monthStart() },
+                    { key: 'importTo', label: 'إلى تاريخ', type: 'date', default: A.today() },
+                    { key: 'importEmployee', label: 'موظف محدد (اختياري)', type: 'select', placeholder: 'كل الموظفين', options: A.options.employees(device ? device.branchId : '') }
+                ],
+                values: device || { deviceType: 'zkteco', devicePort: 4370, syncMode: 'push', transport: 'udp',
+                    pullEnabled: true, liveSync: true, enabled: true },
+                onSubmit: async (data, { close }) => {
+                    const payload = { ...data, devicePort: A.num(data.devicePort) || 4370, remotePort: A.num(data.remotePort) || 0 };
+                    const range = { from: data.importFrom, to: data.importTo, employee: data.importEmployee };
+                    ['importFrom', 'importTo', 'importEmployee'].forEach(key => delete payload[key]);
+                    let savedId = device ? device.id : '';
+                    if (device) await A.put('/collections/fingerprintDevices/' + device.id, payload);
+                    else {
+                        const res = await A.post('/collections/fingerprintDevices', { ...payload, status: 'offline' });
+                        savedId = ((res && res.data) || {}).id || '';
+                    }
+                    close();
+                    A.toast('تم حفظ الجهاز');
+                    renderDevices(true);
+                    if (payload.syncMode === 'direct' && savedId && range.from && range.to) {
+                        A.toast('جارٍ استيراد البصمات…', 'warning');
+                        try {
+                            // الفترة الطويلة تعمل في الخلفية حتى لا تتجمد الشاشة
+                            const r = await pullDevice(savedId, { fromDate: range.from, toDate: range.to,
+                                employee: range.employee, background: range.from !== range.to });
+                            A.toast(r.message || 'تم الاستيراد');
+                            store.punches = null; store.daily.clear();
+                            renderDevices(true);
+                        } catch (err) { A.toast(err.message, 'error'); }
+                    }
+                }
+            });
 
             bindTabs(view, [], 'daily', id => {
+                stopLiveSync();
                 if (id === 'daily') renderDaily();
                 else if (id === 'punches') renderPunches();
                 else if (id === 'corrections') renderCorrections();

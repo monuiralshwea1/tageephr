@@ -1,6 +1,7 @@
 """مهام مجدولة لنظام Tageep HRMS."""
 from __future__ import annotations
 
+import threading
 from datetime import date
 
 import frappe
@@ -85,6 +86,122 @@ def auto_generate_payslips():
 		return {"period": period.get("name"), "created": created, "updated": updated}
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "TageepHR auto payslips")
+
+
+# ── إضافة 2026-12-14: سحب مجدول لبطمات أجهزة البصمة المربوطة مباشرة ──
+def pull_direct_biometric_devices():
+	"""يقرأ البصمات من أجهزة «السحب المباشر» كل دورة (كل 10 دقائق).
+
+	طريقة الوسيط لا تُمسّ. تُتجاهل الأجهزة غير المفعّلة أو على وضع push.
+	"""
+	try:
+		from . import biometric_direct
+
+		state = store.load_state()
+		done = 0
+		for device in state.get("fingerprintDevices") or []:
+			if not biometric_direct.is_direct(device):
+				continue
+			if device.get("enabled") is False or device.get("pullEnabled") is False:
+				continue
+			if device.get("liveSync") is not False:
+				continue  # يتولاه السحب الفوري كل دقيقة
+			if biometric_direct.pull_running(device):
+				continue  # سحب يدوي طويل يعمل الآن
+			done += 1
+			try:
+				result = biometric_direct.pull(state, device, incremental=True)
+				if result.get("added"):
+					engine.notify(state, {"key": "bio-pull:%s:%s" % (device.get("id"), today_iso()),
+					                      "type": "attendance", "severity": "success",
+					                      "title": "سحب بصمات مباشر",
+					                      "message": "%s: أُضيف %s بصمة" % (device.get("name") or device.get("deviceIp"), result["added"]),
+					                      "link": "#/attendance"})
+			except Exception as error:
+				frappe.logger("tageephr").warning("فشل سحب بصمات الجهاز %s: %s" % (device.get("name") or device.get("deviceIp"), error))
+		if done:
+			store.commit(state)
+		return done
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "TageepHR pull direct biometric devices")
+
+
+# ── إضافة 2026-12-14: مزامنة فورية (كل دقيقة) للأجهزة المباشرة ──
+def pull_live_biometric_devices():
+	"""يقرأ البصمات الجديدة من أجهزة «السحب المباشر» كل دقيقة.
+
+	يقرأ من آخر سحب إلى الآن فقط، فلا تكرار ولا تأخير طويل. تظهر البصمة
+	في النظام خلال دقيقة على الأكثر، وفورًا عند فتح شاشة الأجهزة.
+	"""
+	try:
+		from . import biometric_direct
+
+		state = store.load_state()
+		done = 0
+		for device in state.get("fingerprintDevices") or []:
+			if not biometric_direct.is_direct(device):
+				continue
+			if device.get("enabled") is False or device.get("liveSync") is False:
+				continue
+			if biometric_direct.pull_running(device):
+				continue  # سحب يدوي طويل يعمل الآن
+			done += 1
+			try:
+				biometric_direct.pull(state, device, incremental=True)
+			except Exception as error:
+				frappe.logger("tageephr").warning("فشل المزامنة الفورية للجهاز %s: %s" % (device.get("name") or device.get("deviceIp"), error))
+		if done:
+			store.commit(state)
+		return done
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "TageepHR pull live biometric devices")
+
+
+# ── إضافة 2026-12-14 (تحسين): سحب طويل في الخلفية حتى لا تتجمد الشاشة ──
+def start_device_pull_background(device_id, since=None, until=None, employee=None):
+	"""يشغّل سحب جهاز في خيط مستقل: القراءة من الشبكة لا تُجمّد الشاشة.
+
+	القراءة تجري بلا حالة، ثم تُقرأ أحدث نسخة من البيانات ويُدمج النتيجة فيها،
+	فلا تُفقد أي تعديلات أُجريت أثناء السحب. تُصفَّر علامة pullRunning في النهاية.
+	"""
+	site = getattr(frappe.local, "site", None)
+	sites_path = getattr(frappe.local, "sites_path", None)
+
+	def worker():
+		try:
+			frappe.init(site=site, sites_path=sites_path)
+			frappe.connect()
+			from . import biometric_direct
+			state = store.load_state()
+			device = next((d for d in state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
+			if device:
+				try:
+					data = biometric_direct.read(state, device, since=since, until=until, employee=employee)
+					state = store.load_state()
+					device = next((d for d in state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
+					if device:
+						biometric_direct.apply(state, device, data)
+						store.commit(state)
+				except Exception as error:
+					state = store.load_state()
+					device = next((d for d in state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
+					if device:
+						device.update({"status": "offline", "lastPullAt": engine._now(),
+						               "lastPullStatus": "error", "lastPullMessage": str(error)})
+						store.commit(state)
+					frappe.logger("tageephr").warning("فشل السحب الخلفي للجهاز %s: %s" % (device_id, error))
+		finally:
+			try:
+				state = store.load_state()
+				device = next((d for d in state.get("fingerprintDevices") or [] if d.get("id") == device_id), None)
+				if device is not None and device.get("pullRunning"):
+					device["pullRunning"] = False
+					store.commit(state)
+			except Exception:
+				frappe.log_error(frappe.get_traceback(), "TageepHR pull background flag")
+			frappe.destroy()
+
+	threading.Thread(target=worker, name="tageephr-pull-%s" % device_id, daemon=True).start()
 
 
 def nightly_notifications():
