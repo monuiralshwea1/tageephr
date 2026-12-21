@@ -1125,7 +1125,13 @@
             <div class="nav-label">${escapeHtml(group.name)}</div>
             ${group.routes.map(route => `<button class="nav-item" data-path="${route.path}">${App.icon(route.icon)}<span>${escapeHtml(route.label)}</span>${route.badge ? `<span class="badge-dot">${route.badge}</span>` : ''}</button>`).join('')}
         `).join('');
-        nav.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => App.navigate('/' + btn.dataset.path)));
+        // [تعديل] تعطيل الربط القديم لروابط القائمة
+        // nav.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => App.navigate('/' + btn.dataset.path)));
+        // [إضافة] عند اختيار صفحة من القائمة على الجوال تُغلق القائمة الجانبية تلقائيًا
+        nav.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => {
+            App.navigate('/' + btn.dataset.path);
+            if (App.toggleSidebar) App.toggleSidebar(false);
+        }));
     };
 
     // ───────────── البيانات ─────────────
@@ -1662,11 +1668,26 @@
         sidebarBackdrop.className = 'sidebar-backdrop';
         document.body.appendChild(sidebarBackdrop);
         const isMobileView = () => window.matchMedia('(max-width: 1024px)').matches;
+        // [تعديل] تعطيل دالة فتح/إغلاق القائمة القديمة لأنها كانت تترك الحالة على سطح المكتب ولا تحدّث خصائص الوصول
+        // App.toggleSidebar = force => {
+        //     const next = force === undefined ? !sidebarEl.classList.contains('open') : !!force;
+        //     sidebarEl.classList.toggle('open', next);
+        //     sidebarBackdrop.classList.toggle('show', next && isMobileView());
+        //     document.body.classList.toggle('sb-lock', next && isMobileView());
+        // };
+        // [إضافة] فتح/إغلاق موحّد: القائمة طبقة Overlay على الجوال فقط، وتُقفل الخلفية تمامًا عند الإغلاق
         App.toggleSidebar = force => {
-            const next = force === undefined ? !sidebarEl.classList.contains('open') : !!force;
-            sidebarEl.classList.toggle('open', next);
-            sidebarBackdrop.classList.toggle('show', next && isMobileView());
-            document.body.classList.toggle('sb-lock', next && isMobileView());
+            const mobile = isMobileView();
+            const currentlyOpen = mobile && sidebarEl.classList.contains('open');
+            const next = force === undefined ? !currentlyOpen : !!force;
+            const open = mobile && next;
+            sidebarEl.classList.toggle('open', open);
+            sidebarBackdrop.classList.toggle('show', open);
+            document.body.classList.toggle('sb-lock', open);
+            const menuToggle = document.getElementById('menuToggle');
+            const collapseBtn = document.getElementById('collapseBtn');
+            if (menuToggle) menuToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (collapseBtn) collapseBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
         };
         sidebarBackdrop.addEventListener('click', () => App.toggleSidebar(false));
         const sidebarClose = document.createElement('button');
@@ -1676,14 +1697,48 @@
         sidebarClose.innerHTML = '&times;';
         sidebarClose.addEventListener('click', () => App.toggleSidebar(false));
         sidebarEl.appendChild(sidebarClose);
+        // [إضافة] زر توسيع/تصغير القائمة داخل أعلى القائمة ليكون متاحًا على الجوال عند فتح القائمة
+        const sidebarToggle = document.createElement('button');
+        sidebarToggle.type = 'button';
+        sidebarToggle.className = 'sidebar-toggle-btn';
+        sidebarToggle.setAttribute('aria-label', 'تصغير / توسيع القائمة الجانبية');
+        sidebarToggle.title = 'تصغير / توسيع القائمة الجانبية';
+        sidebarToggle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M15 10l-2 2 2 2"/></svg>';
+        sidebarToggle.addEventListener('click', () => App.toggleSidebar(false));
+        sidebarEl.appendChild(sidebarToggle);
+        // [تعديل] تعطيل ربط زر القائمة وزر التوسيع/التصغير القديم
+        // document.getElementById('menuToggle').addEventListener('click', () => App.toggleSidebar());
+        // document.getElementById('collapseBtn').addEventListener('click', () => {
+        //     if (isMobileView()) { App.toggleSidebar(); return; }
+        //     const shell = document.getElementById('shell');
+        //     shell.classList.toggle('collapsed');
+        //     localStorage.setItem('tageep_sidebar_collapsed', shell.classList.contains('collapsed') ? '1' : '0');
+        // });
+        // [إضافة] زر ☰ يفتح/يغلق القائمة على الجوال
         document.getElementById('menuToggle').addEventListener('click', () => App.toggleSidebar());
+        // [إضافة] زر التوسيع/التصغير: على الجوال يُغلق القائمة أو يفتحها كطبقة Overlay، وعلى الكمبيوتر يصغّر/يوسّع الشريط
         document.getElementById('collapseBtn').addEventListener('click', () => {
             if (isMobileView()) { App.toggleSidebar(); return; }
             const shell = document.getElementById('shell');
             shell.classList.toggle('collapsed');
             localStorage.setItem('tageep_sidebar_collapsed', shell.classList.contains('collapsed') ? '1' : '0');
         });
-        window.addEventListener('resize', () => { if (!isMobileView()) App.toggleSidebar(false); });
+        // [تعديل] تعطيل مستمع تغيير الحجم القديم واستبداله بمستمع يغلق القائمة عند الخروج من وضع الجوال ويمسح قفل التمرير
+        // window.addEventListener('resize', () => { if (!isMobileView()) App.toggleSidebar(false); });
+        const handleSidebarResize = () => {
+            if (!isMobileView()) App.toggleSidebar(false);
+            else if (!sidebarEl.classList.contains('open')) {
+                sidebarBackdrop.classList.remove('show');
+                document.body.classList.remove('sb-lock');
+            }
+        };
+        window.addEventListener('resize', handleSidebarResize);
+        // [إضافة] إغلاق القائمة بمفتاح Escape
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && isMobileView() && sidebarEl.classList.contains('open') && !App.modalStack.length) {
+                App.toggleSidebar(false);
+            }
+        });
         document.getElementById('themeBtn').addEventListener('click', () => {
             document.body.classList.toggle('dark');
             localStorage.setItem('tageep_theme', document.body.classList.contains('dark') ? 'dark' : 'light');

@@ -559,15 +559,29 @@ body.dark .badge.purple { background: #2a1b4d; }
     .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 1024px) {
-    .shell, .shell.collapsed { grid-template-columns: 1fr; }
-    .shell.collapsed .brand-text, .shell.collapsed .nav-label, .shell.collapsed .sidebar-foot, .shell.collapsed .nav-item span { display: revert; }
+    /* [تعديل responsiveness] تعطيل القاعدة القديمة واستخدام minmax(0, 1fr) حتى لا يسبب المحتوى تمريرًا أفقيًا */
+    /* .shell, .shell.collapsed { grid-template-columns: 1fr; } */
+    .shell, .shell.collapsed { grid-template-columns: minmax(0, 1fr); }
+
+    /* [تعديل responsiveness] تعطيل display: revert واستخدام قيم صريحة لدعم كل متصفحات الجوال */
+    /* .shell.collapsed .brand-text, .shell.collapsed .nav-label, .shell.collapsed .sidebar-foot, .shell.collapsed .nav-item span { display: revert; } */
+    .shell.collapsed .brand-text, .shell.collapsed .nav-label, .shell.collapsed .sidebar-foot { display: block; }
+    .shell.collapsed .nav-item span { display: block; }
     .shell.collapsed .nav-item { justify-content: flex-start; padding: 10px 12px; }
-    .collapse-toggle, #collapseBtn { display: none; }
-    .sidebar { position: fixed; inset-inline-start: 0; top: 0; width: var(--sidebar-w); z-index: 120; transform: translateX(100%); transition: transform .22s ease; }
-    .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-lg); }
+
+    /* [تعديل] تعطيل إخفاء زر التوسيع/التصغير على الجوال لأنه مطلوب لإغلاق القائمة وفتحها */
+    /* .collapse-toggle, #collapseBtn { display: none; } */
+    .collapse-toggle, #collapseBtn { display: grid; }
+
+    /* [تعديل] تعطيل قواعد السايدبار القديمة ونقلها إلى قسم تنسيق الجوال أدناه */
+    /* .sidebar { position: fixed; inset-inline-start: 0; top: 0; width: var(--sidebar-w); z-index: 120; transform: translateX(100%); transition: transform .22s ease; } */
+    /* .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-lg); } */
+
     .menu-toggle { display: grid; }
     .search-box { display: none; }
-    .view { padding: 16px 14px 60px; }
+    /* [تعديل responsiveness] إضافة max-width: 100% لمنع تمدد مساحة العمل خارج الشاشة */
+    /* .view { padding: 16px 14px 60px; } */
+    .view { padding: 16px 14px 60px; max-width: 100%; }
     .auth { grid-template-columns: 1fr; }
     .auth-brand { display: none; }
     .topbar { padding: 10px 14px; }
@@ -627,17 +641,122 @@ body.dark .lm-attrib { background: rgba(17, 28, 48, .85); color: #94a3b8; }
 body.ss-lock, body.sb-lock { overflow: hidden; }
 
 /* ───────────── تنسيق الجوال: القائمة والواجهات ───────────── */
+/* [إضافة responsiveness] منع تكبير الخط تلقائيًا في متصفح سفاري على الجوال */
+html { -webkit-text-size-adjust: 100%; }
+/* [إضافة] زر الإغلاق (X) والخلفية المعتمة مخفيان على الكمبيوتر ويظهران داخل شاشة الجوال فقط */
 .sidebar-close { display: none; }
+.sidebar-toggle-btn { display: none; }
 .sidebar-backdrop { display: none; }
 @media (max-width: 1024px) {
-    .sidebar { width: min(86vw, 320px); }
+    /* [تعديل] تعطيل القاعدة القديمة لعرض القائمة الجانبية */
+    /* .sidebar { width: min(86vw, 320px); } */
+
+    /* [إضافة] القائمة الجانبية على الجوال = طبقة Overlay مستقلة لا تأخذ أي مساحة من مساحة العمل */
+    .shell > .sidebar {
+        position: fixed;
+        inset-inline-start: 0;          /* في RTL تلتصق بالحافة اليمنى */
+        top: 0;
+        bottom: 0;
+        width: min(86vw, 320px);
+        max-width: 86vw;
+        height: 100vh;                  /* للمتصفحات القديمة */
+        height: 100dvh;                 /* يتكيف مع شريط أدوات متصفح الجوال */
+        z-index: 120;
+        overflow: hidden;
+        transform: translateX(100%);    /* مخفية بالكامل خارج الشاشة من جهة اليمين */
+        visibility: hidden;             /* لا تستقبل نقرات ولا تظهر بعد الإغلاق */
+        pointer-events: none;
+        box-shadow: none;
+        transition: transform .28s cubic-bezier(.22, .61, .36, 1), visibility 0s linear .28s;
+        will-change: transform;
+        overscroll-behavior: contain;
+    }
+    .shell > .sidebar.open {
+        transform: translateX(0);
+        visibility: visible;
+        pointer-events: auto;
+        box-shadow: var(--shadow-lg);
+        transition: transform .28s cubic-bezier(.22, .61, .36, 1), visibility 0s linear 0s;
+    }
+    /* [إضافة] تمرير داخلي سلس لقائمة الروابط على شاشة اللمس */
+    .shell > .sidebar .nav {
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+    }
+
+    /* [تعديل] إعادة ضبط تنسيقات القائمة المصغّرة المحفوظة من الكمبيوتر حتى لا تؤثر على شكل القائمة على الجوال */
+    /* .shell.collapsed .brand { justify-content: center; padding: 20px 8px 14px; } */
+    .shell.collapsed .brand { justify-content: flex-start; padding: 20px 18px 14px; }
+    /* .shell.collapsed .nav { padding: 8px 10px 20px; } */
+    .shell.collapsed .nav { padding: 8px 12px 20px; }
+    /* .shell.collapsed .nav-item { justify-content: center; padding: 11px 0; } */
+    .shell.collapsed .nav-item { justify-content: flex-start; padding: 10px 14px; }
+    /* .shell.collapsed .nav-item svg { width: 21px; height: 21px; } */
+    .shell.collapsed .nav-item svg { width: 19px; height: 19px; }
+    /* .shell.collapsed .nav-item .badge-dot { position: absolute; top: 6px; left: 8px; margin: 0; } */
+    .shell.collapsed .nav-item .badge-dot { position: static; margin: 0; }
+    /* [تعديل] تعطيل المسافة القديمة لزر الإغلاق فقط بعد إضافة زر التوسيع/التصغير بجواره */
+    /* .shell > .sidebar .brand { padding-inline-end: 54px; } */
+    /* [إضافة] إفساح مكان زر الإغلاق (X) وزر التوسيع/التصغير في أعلى القائمة دون تغيير تصميمها */
+    .shell > .sidebar .brand { padding-inline-end: 102px; }
+
+    /* [تعديل] تعطيل عرض زر التوسيع/التصغير القديم */
+    /* .collapse-toggle, #collapseBtn { display: grid; } */
     .collapse-toggle, #collapseBtn { display: grid; }
-    .sidebar-close { display: grid; place-items: center; position: absolute; top: 10px; inset-inline-end: 10px; z-index: 2; width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--tg-sb-card-border); background: var(--tg-sb-card-bg); color: var(--tg-sb-text); font-size: 18px; line-height: 1; cursor: pointer; }
-    .sidebar-backdrop.show { display: block; }
-    .sidebar-backdrop { position: fixed; inset: 0; background: rgba(7, 15, 28, .45); z-index: 115; }
-    .topbar { gap: 7px; padding: 8px 10px; }
-    .page-head h1 { font-size: 15px; }
+
+    /* [تعديل] تعطيل تنسيق زر الإغلاق القديم وتكبير مساحة اللمس مع الحفاظ على الشكل */
+    /* .sidebar-close { display: grid; place-items: center; position: absolute; top: 10px; inset-inline-end: 10px; z-index: 2; width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--tg-sb-card-border); background: var(--tg-sb-card-bg); color: var(--tg-sb-text); font-size: 18px; line-height: 1; cursor: pointer; } */
+    .sidebar-close {
+        display: grid; place-items: center; position: absolute; top: 10px; inset-inline-end: 10px; z-index: 5;
+        width: 38px; height: 38px; padding: 0; border-radius: 10px;
+        border: 1px solid var(--tg-sb-card-border); background: var(--tg-sb-card-bg); color: var(--tg-sb-text);
+        font-size: 22px; line-height: 1; cursor: pointer; touch-action: manipulation;
+    }
+    .sidebar-close:active { background: var(--tg-sb-hover-bg); border-color: var(--tg-sb-card-border-hover); }
+
+    /* [إضافة] تنسيق زر التوسيع/التصغير داخل أعلى القائمة بنفس شكل زر الإغلاق */
+    .sidebar-toggle-btn {
+        display: grid; place-items: center; position: absolute; top: 10px; inset-inline-end: 54px; z-index: 5;
+        width: 38px; height: 38px; padding: 0; border-radius: 10px;
+        border: 1px solid var(--tg-sb-card-border); background: var(--tg-sb-card-bg); color: var(--tg-sb-text);
+        line-height: 1; cursor: pointer; touch-action: manipulation;
+    }
+    .sidebar-toggle-btn svg { width: 18px; height: 18px; }
+    .sidebar-toggle-btn:active { background: var(--tg-sb-hover-bg); border-color: var(--tg-sb-card-border-hover); }
+
+    /* [تعديل] تعطيل قواعد الخلفية المعتمة القديمة واستبدالها بانتقال opacity سلس */
+    /* .sidebar-backdrop.show { display: block; } */
+    /* .sidebar-backdrop { position: fixed; inset: 0; background: rgba(7, 15, 28, .45); z-index: 115; } */
+    .sidebar-backdrop {
+        display: block;                 /* موجودة على الجوال لكنها شفافة وغير قابلة للنقر عند الإغلاق */
+        position: fixed; inset: 0;
+        background: rgba(7, 15, 28, .45);
+        z-index: 115;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity .25s ease, visibility 0s linear .25s;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .sidebar-backdrop.show {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transition: opacity .25s ease, visibility 0s linear 0s;
+    }
+
+    /* [إضافة] دعم المناطق الآمنة في الهواتف ذات الحواف المنحنية أو النوتش */
+    .shell > .sidebar .sidebar-foot { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+
+    /* [تعديل] تعطيل تنسيقات الشريط العلوي والعناوين القديمة وتحسين ملاءمتها للشاشات الصغيرة */
+    /* .topbar { gap: 7px; padding: 8px 10px; } */
+    /* .page-head h1 { font-size: 15px; } */
+    /* .page-head span { display: none; } */
+    .topbar { gap: 7px; padding: 8px 10px; min-width: 0; }
+    .page-head { flex: 1 1 auto; min-width: 0; }
+    .page-head h1 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .page-head span { display: none; }
+    .topbar-actions { flex: 0 0 auto; }
     .icon-btn { width: 34px; height: 34px; border-radius: 10px; }
     .icon-btn svg { width: 17px; height: 17px; }
     .topbar-actions { gap: 5px; }
