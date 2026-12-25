@@ -791,3 +791,100 @@ html { -webkit-text-size-adjust: 100%; }
     .grid, .grid-2, .grid-3, .grid-4, .grid-auto, .split, .form-grid { gap: 10px; }
 }
 
+/* ══════════════════════════════════════════════════════════════
+   [إضافة 2026-12-22] تنسيقات:
+   1) رابط نوع السند في جدول السندات والقيود (يفتح التقرير التفصيلي)
+   2) مصفوفة الصلاحيات بمربعات الاختيار في شاشة المستخدمين والصلاحيات
+   ══════════════════════════════════════════════════════════════ */
+.voucher-type-link {
+    color: var(--brand);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.voucher-type-link:hover { text-decoration-thickness: 2px; }
+.perm-matrix {
+    border: 1px solid var(--line);
+    border-radius: var(--radius, 12px);
+    background: var(--card, #fff);
+    overflow: hidden;
+}
+.perm-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+}
+.perm-toolbar #permCount { margin-inline-start: auto; }
+.perm-hint { padding: 8px 12px; border-bottom: 1px solid var(--line); line-height: 1.7; }
+.perm-row {
+    display: grid;
+    grid-template-columns: minmax(150px, 220px) 1fr;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+}
+.perm-row:last-child { border-bottom: 0; }
+.perm-row.perm-sub {
+    background: color-mix(in srgb, var(--bg) 60%, transparent);
+    padding-inline-start: 24px;
+}
+.perm-name { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.perm-row.perm-sub .perm-name { font-weight: 500; color: var(--muted, var(--text)); }
+.perm-sub-mark { color: var(--brand); margin-inline-end: 4px; font-weight: 700; }
+.perm-boxes { display: flex; flex-wrap: wrap; gap: 6px; }
+.perm-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--field-line, var(--line));
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    cursor: pointer;
+    background: var(--card, #fff);
+    white-space: nowrap;
+}
+.perm-box input { accent-color: var(--brand); margin: 0; width: 14px; height: 14px; cursor: pointer; }
+.perm-box-details {
+    border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+    background: color-mix(in srgb, var(--brand-soft) 55%, var(--card, #fff));
+    font-weight: 600;
+}
+@media (max-width: 720px) {
+    .perm-row { grid-template-columns: 1fr; gap: 6px; padding: 8px 10px; }
+    .perm-row.perm-sub { padding-inline-start: 14px; }
+    .perm-box { font-size: 11px; padding: 4px 7px; }
+    .perm-toolbar .btn { flex: 1 1 auto; justify-content: center; }
+    .perm-toolbar #permCount { flex-basis: 100%; margin-inline-start: 0; }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   [إضافة 2026-12-22] تنسيق التقرير التفصيلي للسند على الجوال:
+   1) جدول «بيانات السند» يتحول إلى بطاقة عمودين مناسبة لعرض الجوال
+   2) جدول البنود يُمرّر أفقيًا داخل غلافه فقط دون قص بيانات السند
+   ══════════════════════════════════════════════════════════════ */
+.vr-lines-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (min-width: 721px) {
+    .vr-lines-wrap table.data { min-width: 0; }
+}
+@media (max-width: 720px) {
+    .vr-lines-wrap table.data { min-width: 620px; }
+    .vr-report { overflow-x: visible; }
+    .vr-report table.vr-info { display: block; width: 100%; table-layout: fixed; }
+    .vr-report table.vr-info tbody { display: block; }
+    .vr-report table.vr-info tr { display: grid; grid-template-columns: minmax(92px, 36%) 1fr; border-bottom: 1px solid var(--line); }
+    .vr-report table.vr-info th,
+    .vr-report table.vr-info td { display: block; width: auto !important; border: 0; padding: 5px 8px; text-align: start; word-break: break-word; white-space: normal; }
+    .vr-report table.vr-info th { background: color-mix(in srgb, var(--bg) 70%, transparent); font-weight: 600; color: var(--muted, var(--text)); }
+    .vr-report table.vr-info td[colspan="4"] { grid-column: 1 / -1; }
+}
+
+/* [إضافة 2026-12-23] تصغير أيقونة حالة «لا توجد بيانات» لتناسب حجم الإيموجي بدل الحجم الكبير */
+.empty svg { width: 22px; height: 22px; margin-bottom: 6px; }
+

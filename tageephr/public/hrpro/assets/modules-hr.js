@@ -1254,7 +1254,13 @@
                     { key: 'lateMinutes', label: 'تأخير', align: 'left', render: r => r.lateMinutes ? `<span class="badge warning">${r.lateMinutes} د</span>` : '—' },
                     { key: 'earlyMinutes', label: 'انصراف مبكر', align: 'left', render: r => r.earlyMinutes ? `${r.earlyMinutes} د` : '—' },
                     { key: 'overtimeMinutes', label: 'إضافي', align: 'left', render: r => r.overtimeMinutes ? `<span class="badge success">${r.overtimeMinutes} د</span>` : '—' },
-                    { key: 'status', label: 'الحالة', render: r => A.badge(r.status) + (r.convertedToLeave ? ' <span class="badge purple">محوّل لإجازة</span>' : '') },
+                    // [تعديل 2026-12-25] إظهار حالة كل فترة (غياب/حضور/تأخير) تحت حالة اليوم
+                    { key: 'status', label: 'الحالة', render: r => A.badge(r.status) + (r.convertedToLeave ? ' <span class="badge purple">محوّل لإجازة</span>' : '') + (() => {
+                        const slots = r.shiftPeriods || [];
+                        if (!slots.length || ['correction', 'leave', 'followup'].includes(r.source)) return '';
+                        const parts = slots.map(p => `${p.name || 'فترة'}: ${p.statusLabel || (p.in || p.out ? 'حاضر' : '—')}`);
+                        return `<div class="small muted">${h(parts.join(' • '))}</div>`;
+                    })() },
                     { key: 'source', label: 'المصدر', render: r => r.source === 'correction' ? 'تصحيح' : r.source === 'leave' ? 'إجازة' : r.source === 'fingerprint' ? 'بصمة' : r.source === 'mobile' ? 'جوال' : 'النظام' }
                 ];
                 const dailyCols = [...dailyBase, ...periodCols, ...dailyTail];

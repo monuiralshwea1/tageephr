@@ -41,6 +41,8 @@
     };
     let statementResult = null;
     let reportResult = null;
+    // [إضافة 2026-12-22] حالة تقرير السند التفصيلي المعروض حاليًا
+    let voucherReport = null;
 
     const currencyRow = code => (cache.currencies || []).find(c => String(c.code).toUpperCase() === String(code || '').toUpperCase()) || null;
     const symbolOf = code => {
@@ -80,16 +82,43 @@
         return out;
     }
 
+    // [تعطيل 2026-12-22] الكود الأصلي — يطلب كل بيانات المديول دون مراعاة صلاحيات التبويبات
+    // async function loadAll() {
+    //     const query = displayCurrency ? '?currency=' + encodeURIComponent(displayCurrency) : '';
+    //     const [tree, summary, vouchers, reports, mapping, currencies, parties] = await Promise.all([
+    //         A.get('/accounts/tree' + query),
+    //         A.get('/accounts/summary' + query),
+    //         A.get('/vouchers?limit=1000'),
+    //         A.get('/accounting/reports/catalog'),
+    //         A.get('/accounts/mapping'),
+    //         A.get('/currencies'),
+    //         A.get('/parties')
+    //     ]);
+    //     cache.tree = tree.data || [];
+    //     cache.summary = summary.data || {};
+    //     cache.vouchers = vouchers.data || [];
+    //     cache.reports = reports.data || [];
+    //     cache.mapping = mapping.data || null;
+    //     cache.mappingRows = (mapping.data && mapping.data.rows) || [];
+    //     cache.currencies = (currencies.data && currencies.data.currencies) || [];
+    //     cache.baseCurrency = (currencies.data && currencies.data.base) || null;
+    //     cache.parties = parties.data || [];
+    // }
+    // [إضافة 2026-12-22] تحميل بيانات المديول حسب صلاحية كل تبويب
+    // (لا تُطلب بيانات تبويب لا يملك المستخدم صلاحية عرضه)
     async function loadAll() {
         const query = displayCurrency ? '?currency=' + encodeURIComponent(displayCurrency) : '';
+        const canVouchers = A.can('accounts', 'view', 'vouchers');
+        const canReports = A.can('accounts', 'view', 'reports');
+        const canIntegration = A.can('accounts', 'view', 'integration');
         const [tree, summary, vouchers, reports, mapping, currencies, parties] = await Promise.all([
             A.get('/accounts/tree' + query),
-            A.get('/accounts/summary' + query),
-            A.get('/vouchers?limit=1000'),
-            A.get('/accounting/reports/catalog'),
-            A.get('/accounts/mapping'),
+            A.get('/accounts/summary' + query).catch(() => ({ data: {} })),
+            canVouchers ? A.get('/vouchers?limit=1000').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+            canReports ? A.get('/accounting/reports/catalog').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+            canIntegration ? A.get('/accounts/mapping').catch(() => ({ data: null })) : Promise.resolve({ data: null }),
             A.get('/currencies'),
-            A.get('/parties')
+            A.get('/parties').catch(() => ({ data: [] }))
         ]);
         cache.tree = tree.data || [];
         cache.summary = summary.data || {};
@@ -112,7 +141,10 @@
         return `<option value="">— اختر ${PARTY[type] || 'الطرف'} —</option>`
             + (selectedName && !known ? `<option value="${h(selectedName)}" data-id="" selected>${h(selectedName)} (غير مسجل)</option>` : '')
             + rows.map(p => `<option value="${h(p.name)}" data-id="${h(p.id || '')}" ${p.name === selectedName ? 'selected' : ''}>${h(partyLabel(p))}${p.legacy ? ' (سابق)' : ''}</option>`).join('')
-            + (type === 'employee' ? '' : `<option value="__new__">＋ إضافة ${PARTY[type] || 'طرف'} جديد…</option>`);
+            // [تعطيل 2026-12-22] خيار إضافة طرف جديد كان يظهر دائمًا حتى بدون صلاحية تبويب العملاء والموردين
+            // + (type === 'employee' ? '' : `<option value="__new__">＋ إضافة ${PARTY[type] || 'طرف'} جديد…</option>`);
+            // [إضافة 2026-12-22] يظهر خيار الإضافة فقط لمن يملك صلاحية الإضافة في تبويب العملاء والموردين
+            + (type === 'employee' || !A.can('accounts', 'add', 'parties') ? '' : `<option value="__new__">＋ إضافة ${PARTY[type] || 'طرف'} جديد…</option>`);
     };
 
     async function loadParties() {
@@ -160,24 +192,67 @@
         { id: 'yearEnd', label: 'الإقفال السنوي' },
         { id: 'integration', label: 'الربط المحاسبي' }
     ];
+    // [إضافة 2026-12-23] مشاركة تبويبات إدارة الحسابات مع مصفوفة الصلاحيات بدل تكرارها
+    A.accountTabs = TABS;
 
-    function renderTabBar() {
-        return `<div class="tabs" id="accTabs">${TABS.map(t => `<button class="tab ${t.id === activeTab ? 'active' : ''}" data-acc-tab="${t.id}">${h(t.label)}</button>`).join('')}</div>`;
+    // [تعطيل 2026-12-22] شريط التبويبات القديم — يعرض كل التبويبات دون فحص صلاحية التبويب
+    // function renderTabBar() {
+    //     return `<div class="tabs" id="accTabs">${TABS.map(t => `<button class="tab ${t.id === activeTab ? 'active' : ''}" data-acc-tab="${t.id}">${h(t.label)}</button>`).join('')}</div>`;
+    // }
+    // [إضافة 2026-12-22] التبويبات المسموح بها حسب صلاحية «عرض» لكل تبويب
+    function allowedTabs() {
+        return TABS.filter(t => A.can('accounts', 'view', t.id));
     }
 
+    function renderTabBar() {
+        return `<div class="tabs" id="accTabs">${allowedTabs().map(t => `<button class="tab ${t.id === activeTab ? 'active' : ''}" data-acc-tab="${t.id}">${h(t.label)}</button>`).join('')}</div>`;
+    }
+
+    // [تعطيل 2026-12-22] دالة العرض الأصلية بدون فحص صلاحية التبويب
+    // function render() {
+    //     if (!container) return;
+    //     container.innerHTML = `${renderTabBar()}<div class="tab-pane" id="accBody" style="padding:18px 4px"></div>`;
+    //     container.querySelectorAll('[data-acc-tab]').forEach(btn => btn.addEventListener('click', () => {
+    //         activeTab = btn.dataset.accTab;
+    //         render();
+    //     }));
+    //     renderBody();
+    // }
+    // [إضافة 2026-12-22] عرض التبويبات المتاحة فقط واختيار أول تبويب مسموح تلقائيًا
     function render() {
         if (!container) return;
+        const tabs = allowedTabs();
+        if (!tabs.length) {
+            container.innerHTML = `<div class="alert warning">${A.icon('shield')}<div>لا تملك صلاحية عرض أي تبويب في إدارة الحسابات. تواصل مع مدير النظام لمنحك الصلاحية.</div></div>`;
+            return;
+        }
+        if (!tabs.some(t => t.id === activeTab) && !voucherReport) activeTab = tabs[0].id;
         container.innerHTML = `${renderTabBar()}<div class="tab-pane" id="accBody" style="padding:18px 4px"></div>`;
         container.querySelectorAll('[data-acc-tab]').forEach(btn => btn.addEventListener('click', () => {
             activeTab = btn.dataset.accTab;
+            voucherReport = null; // [إضافة] مغادرة تقرير السند عند اختيار تبويب آخر
             render();
         }));
         renderBody();
     }
 
+    // [تعطيل 2026-12-22] دالة محتوى التبويب الأصلية
+    // function renderBody() {
+    //     const body = document.getElementById('accBody');
+    //     if (!body) return;
+    //     if (activeTab === 'overview') return renderOverview(body);
+    //     ...
+    //     if (activeTab === 'integration') return renderIntegration(body);
+    // }
+    // [إضافة 2026-12-22] دعم عرض تقرير السند التفصيلي والتحقق من صلاحية التبويب قبل عرضه
     function renderBody() {
         const body = document.getElementById('accBody');
         if (!body) return;
+        if (voucherReport) return renderVoucherReport(body);
+        if (!A.can('accounts', 'view', activeTab)) {
+            const first = allowedTabs()[0];
+            if (first) activeTab = first.id;
+        }
         if (activeTab === 'overview') return renderOverview(body);
         if (activeTab === 'chart') return renderChart(body);
         if (activeTab === 'parties') return renderParties(body);
@@ -188,6 +263,7 @@
         if (activeTab === 'currencies') return renderCurrencies(body);
         if (activeTab === 'yearEnd') return renderYearEnd(body);
         if (activeTab === 'integration') return renderIntegration(body);
+        body.innerHTML = `<div class="alert warning">${A.icon('shield')}<div>لا تملك صلاحية عرض هذا التبويب.</div></div>`;
     }
 
     // ═══════════════════ الربط المحاسبي التلقائي ═══════════════════
@@ -198,6 +274,14 @@
             ? cache.mappingRows
             : Object.keys(mapping).filter(k => k !== 'enabled').map(k => ({ key: k, label: k, code: mapping[k] }));
         const postable = cache.tree.filter(a => !a.isGroup);
+        // [تعطيل 2026-12-22] زرّا الحفظ والترحيل كانا يظهران دائمًا دون فحص صلاحية تبويب الربط المحاسبي
+        // <button class="btn btn-primary" id="accSaveMapping">${A.icon('check')} حفظ الربط</button>
+        // <button class="btn" id="accSyncPostings">${A.icon('play')} ترحيل القيود الناقصة</button>
+        // [إضافة 2026-12-22] إظهار كل زر حسب صلاحية تبويب الربط المحاسبي (تعديل / إضافة)
+        const saveMappingBtn = A.can('accounts', 'edit', 'integration')
+            ? `<button class="btn btn-primary" id="accSaveMapping">${A.icon('check')} حفظ الربط</button>` : '';
+        const syncPostingsBtn = A.can('accounts', 'add', 'integration')
+            ? `<button class="btn" id="accSyncPostings">${A.icon('play')} ترحيل القيود الناقصة</button>` : '';
         body.innerHTML = `
             <div class="alert info mb">${A.icon('alert')}<div>
                 كل عملية مالية (استحقاق رواتب، خصومات، بدلات، تأمينات، سلف وقروض، صرف رواتب، مكافأة نهاية خدمة)
@@ -215,8 +299,7 @@
                     </div>
                 </div>
                 <div class="toolbar" style="padding:12px 16px;border-top:1px solid var(--line)">
-                    <button class="btn btn-primary" id="accSaveMapping">${A.icon('check')} حفظ الربط</button>
-                    <button class="btn" id="accSyncPostings">${A.icon('play')} ترحيل القيود الناقصة</button>
+                    ${saveMappingBtn}${syncPostingsBtn}
                     <span class="grow"></span>
                     <span class="small muted">${A.numFmt(rows.length)} بند محاسبي مربوط</span>
                 </div>
@@ -250,6 +333,15 @@
             <div class="kpi ${tone}"><div class="kpi-top"><span>${h(label)}</span>${A.icon(icon)}</div>
             <div class="kpi-value">${money(value)}</div></div>`;
         const recent = cache.vouchers.slice(0, 8);
+        // [إضافة 2026-12-22] صلاحيات تبويب السندات والقيود للتحكم بأزرار النظرة العامة والروابط
+        const canViewVouchers = A.can('accounts', 'view', 'vouchers');
+        const canAddVoucher = A.can('accounts', 'add', 'vouchers');
+        const goVouchersBtn = canViewVouchers
+            ? `<button class="btn btn-sm" id="accGoVouchers">${A.icon('list')} عرض الكل</button>` : '';
+        const quickAddButtons = canAddVoucher
+            ? `<button class="btn btn-sm btn-primary" id="accNewReceipt">${A.icon('plus')} سند قبض</button>
+               <button class="btn btn-sm" id="accNewPayment">${A.icon('plus')} سند صرف</button>
+               <button class="btn btn-sm" id="accNewJournal">${A.icon('plus')} قيد يومية</button>` : '';
         body.innerHTML = `
             <div class="grid grid-4 mb">${kpi('إجمالي الأصول', s.assets, 'building')}${kpi('الالتزامات', s.liabilities, 'credit', 'warn')}
                 ${kpi('حقوق الملكية', s.equity, 'shield', 'info')}${kpi('صافي الربح', s.profit, 'chart', s.profit < 0 ? 'danger' : 'purple')}</div>
@@ -259,13 +351,13 @@
             <div class="grid acc-overview-split">
                 <div class="card">
                     <div class="card-head"><h3>أحدث السندات والقيود</h3><span class="spacer"></span>
-                        <button class="btn btn-sm" id="accGoVouchers">${A.icon('list')} عرض الكل</button></div>
+                        ${goVouchersBtn}</div>
                     <div class="card-pad" style="padding:0">
                         ${A.table({
                             columns: [
                                 { key: 'number', label: 'الرقم' },
                                 { key: 'date', label: 'التاريخ', render: r => A.date(r.date) },
-                                { key: 'type', label: 'النوع', render: r => h((VOUCHER[r.type] || {}).label || r.type) },
+                                { key: 'type', label: 'النوع', render: r => voucherTypeCell(r) },
                                 { key: 'amount', label: 'المبلغ', align: 'left', render: r => money(r.debit) },
                                 { key: 'status', label: 'الحالة', render: r => badge(r.status) }
                             ],
@@ -283,27 +375,39 @@
                             <div class="info-row"><span>مسودات</span><strong>${A.numFmt(s.draft)}</strong></div>
                             <div class="info-row"><span>قيود افتتاحية</span><strong>${A.numFmt(s.opening)}</strong></div>
                         </div>
-                        <div class="row mt" style="gap:8px">
-                            <button class="btn btn-sm btn-primary" id="accNewReceipt">${A.icon('plus')} سند قبض</button>
-                            <button class="btn btn-sm" id="accNewPayment">${A.icon('plus')} سند صرف</button>
-                            <button class="btn btn-sm" id="accNewJournal">${A.icon('plus')} قيد يومية</button>
-                        </div>
+                        ${quickAddButtons ? `<div class="row mt" style="gap:8px">${quickAddButtons}</div>` : ''}
                     </div>
                 </div>
             </div>`;
-        const go = id => document.getElementById(id);
-        go('accGoVouchers').onclick = () => { activeTab = 'vouchers'; render(); };
-        go('accNewReceipt').onclick = () => voucherModal('receipt');
-        go('accNewPayment').onclick = () => voucherModal('payment');
-        go('accNewJournal').onclick = () => voucherModal('journal');
+        // [تعطيل 2026-12-22] الربط القديم بدون فحص وجود العنصر (الأزرار أصبحت مشروطة بالصلاحية)
+        // const go = id => document.getElementById(id);
+        // go('accGoVouchers').onclick = () => { activeTab = 'vouchers'; render(); };
+        // go('accNewReceipt').onclick = () => voucherModal('receipt');
+        // go('accNewPayment').onclick = () => voucherModal('payment');
+        // go('accNewJournal').onclick = () => voucherModal('journal');
+        // [إضافة 2026-12-22] ربط آمن للأزرار + ربط روابط نوع السند بالتقرير التفصيلي
+        const bindClick = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+        bindClick('accGoVouchers', () => { activeTab = 'vouchers'; voucherReport = null; render(); });
+        bindClick('accNewReceipt', () => voucherModal('receipt'));
+        bindClick('accNewPayment', () => voucherModal('payment'));
+        bindClick('accNewJournal', () => voucherModal('journal'));
+        body.querySelectorAll('[data-v-report]').forEach(a => a.onclick = e => {
+            e.preventDefault();
+            openVoucherReport(a.dataset.vReport);
+        });
     }
 
     // ═══════════════════ شجرة الحسابات ═══════════════════
     function renderChart(body) {
         const rows = treeRows(cache.tree);
-        const canAdd = A.can('accounts', 'add');
-        const canEdit = A.can('accounts', 'edit');
-        const canDelete = A.can('accounts', 'delete');
+        // [تعطيل 2026-12-22] صلاحيات المديول العامة
+        // const canAdd = A.can('accounts', 'add');
+        // const canEdit = A.can('accounts', 'edit');
+        // const canDelete = A.can('accounts', 'delete');
+        // [تعديل 2026-12-22] صلاحيات خاصة بتبويب «شجرة الحسابات»
+        const canAdd = A.can('accounts', 'add', 'chart');
+        const canEdit = A.can('accounts', 'edit', 'chart');
+        const canDelete = A.can('accounts', 'delete', 'chart');
         body.innerHTML = `
             <div class="toolbar mb" style="border:0">
                 <span class="small muted">${A.numFmt(cache.tree.length)} حساب — الأكواد تُولَّد تلقائيًا ويمكن تعديلها</span>
@@ -322,7 +426,7 @@
                             <tr data-acc-id="${h(a.id)}" class="${a.isGroup ? 'acc-group-row' : ''}">
                                 <td>${codeCell(a.code)}</td>
                                 <td style="padding-inline-start:${8 + (a.level - 1) * 20}px;font-weight:${a.isGroup ? 700 : 400}">
-                                    ${a.isGroup ? A.icon('file') : ''} ${h(a.name)}
+                                    ${/* [تعطيل 2026-12-23] أُزيلت أيقونة الملف من شجرة الحسابات — كانت: a.isGroup ? A.icon('file') : '' */ ''}${h(a.name)}
                                     ${a.description ? `<div class="small muted">${h(a.description)}</div>` : ''}
                                 </td>
                                 <td>${h(TYPE_LABELS[a.type] || a.type)}</td>
@@ -470,9 +574,14 @@
 
     // ═══════════════════ العملاء والموردون ═══════════════════
     function renderParties(body) {
-        const canAdd = A.can('accounts', 'add');
-        const canEdit = A.can('accounts', 'edit');
-        const canDelete = A.can('accounts', 'delete');
+        // [تعطيل 2026-12-22] صلاحيات المديول العامة
+        // const canAdd = A.can('accounts', 'add');
+        // const canEdit = A.can('accounts', 'edit');
+        // const canDelete = A.can('accounts', 'delete');
+        // [تعديل 2026-12-22] صلاحيات خاصة بتبويب «العملاء والموردون»
+        const canAdd = A.can('accounts', 'add', 'parties');
+        const canEdit = A.can('accounts', 'edit', 'parties');
+        const canDelete = A.can('accounts', 'delete', 'parties');
         const all = (cache.parties || []).filter(p => p.type !== 'employee');
         const search = (filters.partySearch || '').toLowerCase();
         const rows = all.filter(p => (!filters.partyType || p.type === filters.partyType)
@@ -564,6 +673,14 @@
 
     // ═══════════════════ السندات ═══════════════════
     function voucherFilterBar(scope) {
+        // [تعطيل 2026-12-22] الزر القديم الواحد «سند جديد»
+        // ${A.can('accounts', 'add') ? `<button class="btn btn-primary" id="vNew${scope}">${A.icon('plus')} سند جديد</button>` : ''}
+        // [إضافة 2026-12-22] ثلاثة أزرار: إضافة سند قبض، سند صرف، قيد يومية — حسب صلاحية تبويب السندات والقيود
+        const addButtons = A.can('accounts', 'add', 'vouchers')
+            ? `<button class="btn btn-primary" id="vNewReceipt${scope}">${A.icon('plus')} إضافة سند قبض</button>
+               <button class="btn" id="vNewPayment${scope}">${A.icon('plus')} سند صرف</button>
+               <button class="btn" id="vNewJournal${scope}">${A.icon('plus')} قيد يومية</button>`
+            : '';
         return `<div class="card card-pad mb">
             <div class="row" style="align-items:flex-end">
                 <div class="field" style="margin:0"><label>النوع</label>
@@ -580,7 +697,7 @@
                 <div class="field" style="margin:0;min-width:180px"><label>بحث</label><input id="vFilterSearch" value="${h(filters.search)}" placeholder="رقم السند أو البيان"></div>
                 <div class="field" style="margin:0"><label>&nbsp;</label><button class="btn" id="vFilterApply">${A.icon('search')} بحث</button></div>
                 <span class="grow"></span>
-                ${A.can('accounts', 'add') ? `<button class="btn btn-primary" id="vNew${scope}">${A.icon('plus')} سند جديد</button>` : ''}
+                ${addButtons}
             </div>
         </div>`;
     }
@@ -628,7 +745,7 @@
                 columns: [
                     { key: 'number', label: 'الرقم' },
                     { key: 'date', label: 'التاريخ', render: r => A.date(r.date) },
-                    { key: 'type', label: 'النوع', render: r => h((VOUCHER[r.type] || {}).label || r.type) },
+                    { key: 'type', label: 'النوع', render: r => voucherTypeCell(r) },
                     { key: 'description', label: 'البيان' },
                     { key: 'party', label: 'الطرف', render: r => r.party ? `${h(r.party)}${r.partyType ? `<div class="small muted">${h(PARTY[r.partyType] || '')}</div>` : ''}` : '<span class="small muted">—</span>' },
                     { key: 'debit', label: 'المبلغ', align: 'left', render: r => money(r.debit) },
@@ -639,20 +756,25 @@
                 empty: 'لا توجد سندات مطابقة',
                 actions: row => {
                     const acts = [];
-                    acts.push({ html: `<button class="btn btn-icon btn-sm" title="طباعة/عرض" data-v-print="${h(row.id)}">${A.icon('print')}</button>` });
+                    // [تعطيل 2026-12-22] زر الطباعة كان يظهر دائمًا دون فحص صلاحية الاطلاع على التفاصيل
+                    // acts.push({ html: `<button class="btn btn-icon btn-sm" title="طباعة/عرض" data-v-print="${h(row.id)}">${A.icon('print')}</button>` });
+                    // [إضافة 2026-12-22] زر التقرير التفصيلي/الطباعة حسب صلاحية الاطلاع على التفاصيل
+                    if (A.can('accounts', 'details', 'vouchers')) {
+                        acts.push({ html: `<button class="btn btn-icon btn-sm" title="تقرير تفصيلي / طباعة" data-v-print="${h(row.id)}">${A.icon('print')}</button>` });
+                    }
                     if (A.can('archive', 'add')) {
                         acts.push({ html: `<button class="btn btn-icon btn-sm" title="أرشفة السند" data-v-archive="${h(row.id)}">${A.icon('file')}</button>` });
                     }
-                    if ((row.status || 'draft') !== 'cancelled' && A.can('accounts', 'edit')) {
+                    if ((row.status || 'draft') !== 'cancelled' && A.can('accounts', 'edit', 'vouchers') && A.can('accounts', 'details', 'vouchers')) {
                         acts.push({ html: `<button class="btn btn-icon btn-sm" title="تعديل" data-v-edit="${h(row.id)}">${A.icon('edit')}</button>` });
                     }
-                    if ((row.status || 'draft') === 'draft' && A.can('accounts', 'edit')) {
+                    if ((row.status || 'draft') === 'draft' && A.can('accounts', 'edit', 'vouchers')) {
                         acts.push({ html: `<button class="btn btn-icon btn-sm" title="ترحيل" data-v-post="${h(row.id)}">${A.icon('check')}</button>` });
                     }
-                    if ((row.status || 'draft') === 'posted' && A.can('accounts', 'edit')) {
+                    if ((row.status || 'draft') === 'posted' && A.can('accounts', 'edit', 'vouchers')) {
                         acts.push({ html: `<button class="btn btn-icon btn-sm" title="إلغاء" data-v-cancel="${h(row.id)}">${A.icon('x')}</button>` });
                     }
-                    if ((row.status || 'draft') !== 'posted' && A.can('accounts', 'delete')) {
+                    if ((row.status || 'draft') !== 'posted' && A.can('accounts', 'delete', 'vouchers')) {
                         acts.push({ html: `<button class="btn btn-icon btn-sm btn-danger" title="حذف" data-v-del="${h(row.id)}">${A.icon('trash')}</button>` });
                     }
                     return acts;
@@ -661,8 +783,22 @@
             </div></div>`;
 
         bindVoucherFilters(body, () => renderVouchers(body, forcedType));
-        const newBtn = document.getElementById('vNew' + forcedType);
-        if (newBtn) newBtn.onclick = () => voucherModal(filters.voucherType || forcedType || 'journal');
+        // [تعطيل 2026-12-22] ربط زر «سند جديد» الواحد
+        // const newBtn = document.getElementById('vNew' + forcedType);
+        // if (newBtn) newBtn.onclick = () => voucherModal(filters.voucherType || forcedType || 'journal');
+        // [إضافة 2026-12-22] ربط أزرار الإضافة الثلاثة: سند قبض، سند صرف، قيد يومية
+        const bindNew = (suffix, type) => {
+            const btn = document.getElementById('vNew' + suffix + forcedType);
+            if (btn) btn.onclick = () => voucherModal(type);
+        };
+        bindNew('Receipt', 'receipt');
+        bindNew('Payment', 'payment');
+        bindNew('Journal', 'journal');
+        // [إضافة 2026-12-22] الضغط على نوع السند يفتح تقريرًا تفصيليًا به
+        body.querySelectorAll('[data-v-report]').forEach(a => a.onclick = e => {
+            e.preventDefault();
+            openVoucherReport(a.dataset.vReport);
+        });
 
         body.querySelectorAll('[data-v-print]').forEach(b => b.onclick = () => printVoucher(b.dataset.vPrint));
         body.querySelectorAll('[data-v-archive]').forEach(b => b.onclick = () => {
@@ -717,7 +853,7 @@
                 <div class="kpi purple"><div class="kpi-top"><span>إجمالي المُرحّل</span>${A.icon('money')}</div><div class="kpi-value">${money(postedTotal)}</div></div>
             </div>
             <div class="toolbar mb" style="border:0"><span class="grow"></span>
-                ${A.can('accounts', 'add') ? `<button class="btn btn-primary" id="openNewOpening">${A.icon('plus')} قيد افتتاحي جديد</button>` : ''}
+                ${A.can('accounts', 'add', 'opening') ? `<button class="btn btn-primary" id="openNewOpening">${A.icon('plus')} قيد افتتاحي جديد</button>` : ''}
             </div>
             <div class="card"><div class="card-pad" style="padding:0">
             ${A.table({
@@ -730,12 +866,30 @@
                     { key: 'status', label: 'الحالة', render: r => badge(r.status || 'draft') }
                 ],
                 rows, empty: 'لا توجد قيود افتتاحية',
-                actions: row => [
-                    { html: `<button class="btn btn-icon btn-sm" title="طباعة" data-v-print="${h(row.id)}">${A.icon('print')}</button>` },
-                    { html: `<button class="btn btn-icon btn-sm" title="تعديل" data-v-edit="${h(row.id)}">${A.icon('edit')}</button>` },
-                    (row.status || 'draft') === 'draft' ? { html: `<button class="btn btn-icon btn-sm" title="ترحيل" data-v-post="${h(row.id)}">${A.icon('check')}</button>` } : null,
-                    (row.status || 'draft') !== 'posted' ? { html: `<button class="btn btn-icon btn-sm btn-danger" title="حذف" data-v-del="${h(row.id)}">${A.icon('trash')}</button>` } : null
-                ].filter(Boolean)
+                // [تعطيل 2026-12-22] أزرار القيود الافتتاحية كانت تظهر دائمًا دون فحص صلاحيات تبويب «القيود الافتتاحية»
+                // actions: row => [
+                //     { html: `<button class="btn btn-icon btn-sm" title="طباعة" data-v-print="${h(row.id)}">${A.icon('print')}</button>` },
+                //     { html: `<button class="btn btn-icon btn-sm" title="تعديل" data-v-edit="${h(row.id)}">${A.icon('edit')}</button>` },
+                //     (row.status || 'draft') === 'draft' ? { html: `<button class="btn btn-icon btn-sm" title="ترحيل" data-v-post="${h(row.id)}">${A.icon('check')}</button>` } : null,
+                //     (row.status || 'draft') !== 'posted' ? { html: `<button class="btn btn-icon btn-sm btn-danger" title="حذف" data-v-del="${h(row.id)}">${A.icon('trash')}</button>` } : null
+                // ].filter(Boolean)
+                // [إضافة 2026-12-22] إظهار كل زر حسب صلاحية التبويب
+                actions: row => {
+                    const acts = [];
+                    if (A.can('accounts', 'details', 'vouchers')) {
+                        acts.push({ html: `<button class="btn btn-icon btn-sm" title="تقرير تفصيلي / طباعة" data-v-print="${h(row.id)}">${A.icon('print')}</button>` });
+                    }
+                    if (A.can('accounts', 'edit', 'opening') && A.can('accounts', 'details', 'vouchers') && (row.status || 'draft') !== 'cancelled') {
+                        acts.push({ html: `<button class="btn btn-icon btn-sm" title="تعديل" data-v-edit="${h(row.id)}">${A.icon('edit')}</button>` });
+                    }
+                    if (A.can('accounts', 'edit', 'opening') && (row.status || 'draft') === 'draft') {
+                        acts.push({ html: `<button class="btn btn-icon btn-sm" title="ترحيل" data-v-post="${h(row.id)}">${A.icon('check')}</button>` });
+                    }
+                    if (A.can('accounts', 'delete', 'opening') && (row.status || 'draft') !== 'posted') {
+                        acts.push({ html: `<button class="btn btn-icon btn-sm btn-danger" title="حذف" data-v-del="${h(row.id)}">${A.icon('trash')}</button>` });
+                    }
+                    return acts;
+                }
             })}
             </div></div>`;
         const btn = document.getElementById('openNewOpening');
@@ -1027,6 +1181,148 @@
         body.parentElement.querySelector('#vSaveDraft').onclick = () => save(false);
     }
 
+    // ════════════════ [إضافة 2026-12-22] تقرير السند / القيد التفصيلي القابل للطباعة ════════════════
+    const voucherTypeLabel = v => (VOUCHER[v.type] || {}).label || v.type || '';
+    const voucherStatusLabel = v => ((STATUS[v.status || 'draft'] || STATUS.draft)[0]);
+    const voucherAccountName = id => {
+        const account = cache.tree.find(a => a.id === id) || null;
+        return account ? `${account.code || ''} — ${account.name || ''}` : (id || '');
+    };
+    const voucherBranchName = id => {
+        const branch = (A.state.data.branches || []).find(b => b.id === id) || null;
+        return branch ? branch.name : (id || '—');
+    };
+    // [إضافة] عمود «النوع»: رابط قابل للنقر يفتح التقرير التفصيلي عند توفر صلاحية الاطلاع على التفاصيل
+    function voucherTypeCell(v) {
+        const label = h(voucherTypeLabel(v));
+        if (A.can('accounts', 'details', 'vouchers')) {
+            return `<a href="#" class="voucher-type-link" data-v-report="${h(v.id)}" title="عرض التقرير التفصيلي للسند">${label}</a>`;
+        }
+        return label;
+    }
+
+    // [إضافة] بناء محتوى التقرير التفصيلي (يُستخدم في الشاشة وفي الطباعة)
+    function voucherReportHtml(v) {
+        const sym = symbolOf(v.currency);
+        const lines = v.lines || [];
+        const rows = lines.map((l, index) => {
+            const account = cache.tree.find(a => a.id === l.accountId) || {};
+            return `<tr>
+                <td>${index + 1}</td>
+                <td>${h((account.code || '') + (account.name ? ' — ' + account.name : ''))}</td>
+                <td>${h(l.description || '')}</td>
+                <td>${h(l.party || v.party || '')}</td>
+                <td>${l.dueDate ? A.date(l.dueDate) : ''}</td>
+                <td class="num">${l.debit ? A.money(l.debit, false) : ''}</td>
+                <td class="num">${l.credit ? A.money(l.credit, false) : ''}</td>
+            </tr>`;
+        }).join('');
+        const fxNote = v.exchangeRate && Number(v.exchangeRate) !== 1
+            ? `<div class="small muted" style="margin-bottom:8px">عملة الإدخال: ${h(v.currency)} — سعر الصرف: ${A.numFmt(v.exchangeRate, 4)}${v.foreignDebit ? ` — المدين الأصلي: ${A.money(v.foreignDebit, false)} ${h(v.currency)}` : ''}${v.foreignCredit ? ` — الدائن الأصلي: ${A.money(v.foreignCredit, false)} ${h(v.currency)}` : ''}</div>` : '';
+        const partyText = v.party
+            ? `${h(v.party)}${v.partyType ? ` (${h(PARTY[v.partyType] || '')})` : ''}`
+            : '—';
+        const infoRows = `
+            <tr><th style="width:140px">رقم السند</th><td>${h(v.number || '')}</td><th style="width:140px">النوع</th><td>${h(voucherTypeLabel(v))}</td></tr>
+            <tr><th>التاريخ</th><td>${A.date(v.date)}</td><th>الحالة</th><td>${h(voucherStatusLabel(v))}</td></tr>
+            <tr><th>الطرف</th><td>${partyText}</td><th>المرجع / المستند</th><td>${h(v.reference || '—')}</td></tr>
+            <tr><th>الفرع</th><td>${h(voucherBranchName(v.branchId))}</td><th>العملة</th><td>${h(v.currency || '')} ${h(sym)}</td></tr>
+            <tr><th>البيان</th><td colspan="3">${h(v.description || '—')}</td></tr>
+            ${v.notes ? `<tr><th>ملاحظات</th><td colspan="3">${h(v.notes)}</td></tr>` : ''}
+            <tr><th>المصدر</th><td colspan="3">${v.auto ? `تلقائي — ${h(v.eventLabel || v.event || '')}` : 'يدوي'}</td></tr>
+            <tr><th>أنشئ بواسطة</th><td>${h(v.createdBy || '—')}</td><th>تاريخ الإنشاء</th><td>${v.createdAt ? A.dateTime(v.createdAt) : '—'}</td></tr>
+            ${v.postedAt ? `<tr><th>تاريخ الترحيل</th><td>${A.dateTime(v.postedAt)}</td><th>آخر تحديث</th><td>${v.updatedAt ? A.dateTime(v.updatedAt) : '—'}</td></tr>` : ''}
+        `;
+        return `
+            <table class="data vr-info" style="margin-bottom:10px">
+                <tbody>
+                    <tr><td colspan="4" style="font-weight:700;text-align:center">بيانات السند</td></tr>
+                    ${infoRows}
+                </tbody>
+            </table>
+            ${fxNote}
+            <!-- [إضافة 2026-12-22] غلاف تمرير أفقي لجدول البنود حتى يظهر كاملًا على الجوال دون قص بيانات السند -->
+            <div class="vr-lines-wrap">
+                <table class="data">
+                    <thead><tr><th>#</th><th>الحساب</th><th>البيان</th><th>الطرف</th><th>الاستحقاق</th><th class="num">مدين</th><th class="num">دائن</th></tr></thead>
+                    <tbody>${rows || '<tr><td colspan="7">لا توجد بنود</td></tr>'}</tbody>
+                    <tfoot><tr><td colspan="5">الإجمالي</td>
+                        <td class="num">${A.money(v.debit, false)} ${h(sym)}</td>
+                        <td class="num">${A.money(v.credit, false)} ${h(sym)}</td></tr></tfoot>
+                </table>
+            </div>
+            <div class="print-sign"><div>المحاسب: ................</div><div>المدير المالي: ................</div><div>المستلم: ................</div></div>`;
+    }
+
+    // [إضافة] تصدير تفاصيل السند إلى Excel
+    function exportVoucherDetail(v) {
+        const rows = (v.lines || []).map((l, index) => ({
+            'م': index + 1,
+            'الحساب': voucherAccountName(l.accountId),
+            'البيان': l.description || '',
+            'الطرف': l.party || v.party || '',
+            'الاستحقاق': l.dueDate || '',
+            'مدين': l.debit || 0,
+            'دائن': l.credit || 0
+        }));
+        exportRows(`voucher-${v.number || v.id}`, rows.length ? rows : [{ 'البيان': 'لا توجد بنود' }]);
+    }
+
+    // [إضافة] جلب سند واحد من الخادم
+    async function fetchVoucher(id) {
+        const res = await A.get('/vouchers/' + encodeURIComponent(id));
+        return res.data;
+    }
+
+    // [إضافة] الانتقال إلى التقرير التفصيلي للسند من عمود «النوع»
+    async function openVoucherReport(id) {
+        if (!A.can('accounts', 'details', 'vouchers')) {
+            return A.toast('لا تملك صلاحية الاطلاع على تفاصيل السندات والقيود', 'warning');
+        }
+        const body = document.getElementById('accBody');
+        if (body) body.innerHTML = `<div class="empty"><div class="spinner" style="border-color:var(--line);border-top-color:var(--brand)"></div></div>`;
+        try {
+            const data = await fetchVoucher(id);
+            voucherReport = { data, backTab: activeTab };
+            render();
+        } catch (err) {
+            A.toast(err.message, 'error');
+            voucherReport = null;
+            render();
+        }
+    }
+
+    // [إضافة] عرض التقرير التفصيلي داخل مساحة العمل مع أزرار الرجوع والطباعة والتصدير
+    function renderVoucherReport(body) {
+        const v = voucherReport && voucherReport.data;
+        if (!v) { voucherReport = null; return render(); }
+        body.innerHTML = `
+            <div class="card mb">
+                <div class="card-head">
+                    <div><h3 style="margin:0">${A.icon('file')} تقرير تفصيلي — ${h(voucherTypeLabel(v))} رقم ${h(v.number || '')}</h3>
+                        <div class="small muted" style="margin-top:4px">${A.date(v.date)} · ${h(voucherStatusLabel(v))}${v.party ? ` · ${h(v.party)}` : ''}</div></div>
+                    <span class="spacer"></span>
+                    <div class="row" style="gap:8px;flex-wrap:wrap">
+                        <button class="btn btn-sm" id="vrBack">${A.icon('arrowLeft')} رجوع</button>
+                        <button class="btn btn-sm btn-primary" id="vrPrint">${A.icon('print')} طباعة التقرير</button>
+                        <button class="btn btn-sm" id="vrExcel">${A.icon('download')} Excel</button>
+                    </div>
+                </div>
+                <!-- [تعديل 2026-12-22] استبدال التمرير الأفقي العام بغلاف مخصص للبنود فقط (كان: <div class="card-pad" style="overflow-x:auto">) -->
+                <div class="card-pad vr-report">${voucherReportHtml(v)}</div>
+            </div>`;
+        document.getElementById('vrBack').onclick = () => {
+            const back = (voucherReport && voucherReport.backTab) || 'vouchers';
+            voucherReport = null;
+            activeTab = back;
+            render();
+        };
+        document.getElementById('vrPrint').onclick = () => printVoucher(v.id, v);
+        document.getElementById('vrExcel').onclick = () => exportVoucherDetail(v);
+    }
+
+    // [تعطيل 2026-12-22] الكود الأصلي لطباعة السند المختصر
+    /*
     async function printVoucher(id) {
         try {
             const res = await A.get('/vouchers/' + id);
@@ -1047,6 +1343,24 @@
                     <table class="data"><thead><tr><th>الحساب</th><th>البيان</th><th>مدين</th><th>دائن</th></tr></thead>
                     <tbody>${rows}</tbody><tfoot><tr><td colspan="2">الإجمالي</td><td class="num">${A.money(v.debit, false)} ${h(sym)}</td><td class="num">${A.money(v.credit, false)} ${h(sym)}</td></tr></tfoot></table>
                     <div class="print-sign"><div>المحاسب: ................</div><div>المدير المالي: ................</div><div>المستلم: ................</div></div>`
+            });
+        } catch (err) { A.toast(err.message, 'error'); }
+    }
+    */
+    // [تعديل 2026-12-22] الطباعة تعرض التقرير التفصيلي الكامل (الحسابات والمبالغ والتاريخ والبيان والطرف وكل التفاصيل)
+    async function printVoucher(id, preloaded) {
+        try {
+            const v = preloaded || await fetchVoucher(id);
+            A.print({
+                title: `تقرير تفصيلي — ${voucherTypeLabel(v)}`,
+                subtitle: `${v.number || ''} — ${A.date(v.date)}`,
+                filters: [
+                    { label: 'النوع', value: voucherTypeLabel(v) },
+                    { label: 'الحالة', value: voucherStatusLabel(v) },
+                    v.party ? { label: 'الطرف', value: v.party } : null
+                ].filter(Boolean),
+                landscape: true,
+                html: voucherReportHtml(v)
             });
         } catch (err) { A.toast(err.message, 'error'); }
     }
@@ -1278,9 +1592,16 @@
     function renderCurrencies(body) {
         const base = cache.baseCurrency || {};
         const rows = cache.currencies || [];
-        const canAdd = A.can('accounts', 'add');
-        const canEdit = A.can('accounts', 'edit');
-        const canDelete = A.can('accounts', 'delete');
+        // [تعطيل 2026-12-22] صلاحيات المديول العامة
+        // const canAdd = A.can('accounts', 'add');
+        // const canEdit = A.can('accounts', 'edit');
+        // const canDelete = A.can('accounts', 'delete');
+        // [تعديل 2026-12-22] صلاحيات خاصة بتبويب «العملات وأسعار الصرف»
+        const canAdd = A.can('accounts', 'add', 'currencies');
+        const canEdit = A.can('accounts', 'edit', 'currencies');
+        const canDelete = A.can('accounts', 'delete', 'currencies');
+        // [إضافة 2026-12-22] تقسيم الحساب متاح لمن يملك تعديل تبويب العملات أو تبويب شجرة الحسابات
+        const canSplit = A.can('accounts', 'edit', 'currencies') || A.can('accounts', 'edit', 'chart');
         const missing = A.CURRENCIES.filter(c => !rows.some(r => String(r.code).toUpperCase() === c.code));
         body.innerHTML = `
             <div class="alert info mb">${A.icon('alert')}<div>
@@ -1327,7 +1648,7 @@
                         <strong>1101 النقدية بالصندوق</strong> ← 110101 بالريال اليمني، 110102 بالدولار.</p>
                     <div class="field"><label>الحساب الفرعي</label><select id="cvSplitAccount">
                         ${cache.tree.filter(a => !a.isGroup).map(a => `<option value="${h(a.id)}">${h((a.code ? a.code + ' — ' : '') + a.name)}</option>`).join('')}</select></div>
-                    <button class="btn btn-primary" id="cvSplitGo" ${canEdit ? '' : 'disabled'}>${A.icon('exchange')} تقسيم الحساب</button>
+                    <button class="btn btn-primary" id="cvSplitGo" ${canSplit ? '' : 'disabled'}>${A.icon('exchange')} تقسيم الحساب</button>
                 </div></div>
             </div>`;
 
@@ -1456,6 +1777,8 @@
     }
 
     function renderYearEndResult(box, data) {
+        // [إضافة 2026-12-22] صلاحية تعديل تبويب الإقفال السنوي للتحكم بأزرار الإقفال وإعادة الفتح
+        const canEditYearEnd = A.can('accounts', 'edit', 'yearEnd');
         const stateBadge = data.closed
             ? `<span class="badge danger">مقفلة</span>`
             : `<span class="badge success">مفتوحة</span>`;
@@ -1493,8 +1816,8 @@
             </div>
             <div class="card card-pad mb">
                 <div class="row" style="gap:10px;flex-wrap:wrap">
-                    ${!data.closed ? `<button class="btn btn-primary" id="yeClose">${A.icon('checkCircle')} إقفال السنة ${h(data.year)}</button>` : ''}
-                    ${data.closed ? `<button class="btn btn-danger" id="yeReopen">${A.icon('refresh')} إعادة فتح السنة ${h(data.year)}</button>` : ''}
+                    ${!data.closed && canEditYearEnd ? `<button class="btn btn-primary" id="yeClose">${A.icon('checkCircle')} إقفال السنة ${h(data.year)}</button>` : ''}
+                    ${data.closed && canEditYearEnd ? `<button class="btn btn-danger" id="yeReopen">${A.icon('refresh')} إعادة فتح السنة ${h(data.year)}</button>` : ''}
                     <span class="grow"></span>
                     <span class="small muted">حساب الأرباح المحتجزة: ${h(data.retained.name || '—')} · قفل حتى: ${h(data.lockedThrough || '—')}</span>
                 </div>
@@ -1553,6 +1876,8 @@
         render: async view => {
             container = view;
             activeTab = 'overview';
+            // [إضافة 2026-12-22] إغلاق تقرير السند عند إعادة فتح المديول من القائمة
+            voucherReport = null;
             view.innerHTML = `<div class="empty"><div class="spinner" style="border-color:var(--line);border-top-color:var(--brand)"></div></div>`;
             try {
                 await loadAll();

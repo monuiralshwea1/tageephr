@@ -60,6 +60,100 @@ class ApiError(Exception):
 
 
 # ───────────────────────── الصلاحيات ─────────────────────────
+# [إضافة 2026-12-22] نطاقات تبويبات وحدة إدارة الحسابات + أنواع الصلاحيات المتعددة
+ACCOUNTING_SCOPES = ("overview", "chart", "parties", "vouchers", "opening", "statement", "reports",
+                     "currencies", "yearEnd", "integration")
+# [إضافة 2026-12-23] نطاقات تبويبات «المستخدمون والصلاحيات» و«الإعدادات»
+USERS_SCOPES = ("list", "audit")
+SETTINGS_SCOPES = ("general", "security", "database", "backup", "fingerprint", "notifications",
+                   "network", "license")
+MODULE_SCOPES = {"accounts": ACCOUNTING_SCOPES, "users": USERS_SCOPES, "settings": SETTINGS_SCOPES}
+PERMISSION_ACTIONS = ("view", "add", "edit", "delete", "details", "all")
+# [تعديل 2026-12-23] خريطة واحدة لنطاقات صلاحيات المجموعات بدل شروط متكررة
+COLLECTION_PERMISSIONS = {
+	"users": ("users", "list"),
+	"auditLog": ("users", "audit"),
+	"vouchers": ("accounts", "vouchers"),
+	"parties": ("accounts", "parties"),
+	"accounts": ("accounts", "chart"),
+	"currencies": ("accounts", "currencies"),
+}
+
+
+# [تعطيل 2026-12-22] الكود الأصلي — صلاحية واحدة بمستوى واحد لكل مديول
+# def user_permissions(user):
+# 	if not user:
+# 		return {}
+# 	if user.get("role") == "admin":
+# 		return {key: "all" for key in MODULES}
+# 	preset = ROLE_PRESETS.get(user.get("role")) or {}
+# 	base = {}
+# 	if preset.get("modules") == "all":
+# 		base = {key: "all" for key in MODULES}
+# 	elif preset.get("modules"):
+# 		base = dict(preset["modules"])
+# 	perms = dict(base)
+# 	perms.update(user.get("permissions") or {})
+# 	return perms
+#
+#
+# def has_permission(user, module, action="view"):
+# 	if not user:
+# 		return False
+# 	if user.get("role") == "admin":
+# 		return True
+# 	level = user_permissions(user).get(module, "none")
+# 	return LEVELS.get(level, 0) >= LEVELS.get(action, 0)
+
+# [إضافة 2026-12-22] فحص صلاحية واحدة: تقبل مستوى نصيًا قديمًا أو كائن مربعات اختيار
+# (view/add/edit/delete/all/details) مع دعم صلاحية «الاطلاع على تفاصيل السندات والقيود».
+def _perm_entry_allows(entry, action):
+	if entry is None:
+		return False
+	if isinstance(entry, bool):
+		return entry
+	if isinstance(entry, str):
+		# المستويات القديمة: «عرض التفاصيل» متاحة تلقائيًا بدءًا من مستوى العرض
+		if action == "details":
+			return LEVELS.get(entry, 0) >= LEVELS.get("view", 1)
+		return LEVELS.get(entry, 0) >= LEVELS.get(action, 0)
+	if isinstance(entry, dict):
+		if action == "details" and "details" in entry:
+			return bool(entry.get("details"))
+		if entry.get("all") is True:
+			return True
+		return bool(entry.get(action))
+	return False
+
+
+# [إضافة 2026-12-22] تنظيف الصلاحيات القادمة من شاشة المستخدمين قبل حفظها
+# يسمح بمفاتيح المديولات ومفاتيح تبويبات إدارة الحسابات (accounts.vouchers مثلًا).
+def normalize_user_permissions(raw):
+	if not isinstance(raw, dict):
+		return {}
+	out = {}
+	for key, value in raw.items():
+		key = str(key or "").strip()
+		if not re.match(r"^[a-z_]+(\.[A-Za-z0-9_]+)?$", key):
+			continue
+		module, _, scope = key.partition(".")
+		if module not in MODULES:
+			continue
+		# [تعديل 2026-12-23] قبول نطاق التبويب لأي مديول معرّف في MODULE_SCOPES
+		# if scope and not (module == "accounts" and scope in ACCOUNTING_SCOPES):
+		# 	continue
+		if scope and scope not in MODULE_SCOPES.get(module, ()):
+			continue
+		if isinstance(value, dict):
+			entry = {act: bool(value.get(act)) for act in PERMISSION_ACTIONS if act in value}
+			out[key] = entry if entry else "none"
+		elif isinstance(value, str) and value in LEVELS:
+			out[key] = value
+	return out
+
+
+# [إضافة 2026-12-22] نسخة جديدة من user_permissions تدعم الصلاحيات المتعددة والنطاقات
+# وتعطّل الكود الأصلي أعلاه. تدمج صلاحيات الدور مع الصلاحيات المخصصة للمستخدم.
 def user_permissions(user):
 	if not user:
 		return {}
@@ -72,17 +166,40 @@ def user_permissions(user):
 	elif preset.get("modules"):
 		base = dict(preset["modules"])
 	perms = dict(base)
-	perms.update(user.get("permissions") or {})
+	perms.update(normalize_user_permissions(user.get("permissions") or {}))
 	return perms
 
 
-def has_permission(user, module, action="view"):
+# [إضافة 2026-12-22] استخراج صلاحيات التبويبات (المفاتيح مثل accounts.vouchers) لمديول معين
+def _module_scoped_entries(perms, module):
+	prefix = module + "."
+	return [value for key, value in (perms or {}).items() if str(key).startswith(prefix)]
+
+
+# [إضافة 2026-12-22] نسخة جديدة من has_permission تدعم نطاق التبويب (scope).
+# - إن وُجدت صلاحية خاصة بالتبويب استُخدمت وحدها.
+# - إن وُجدت صلاحيات تبويبات للمديول ولم يوجد تبويب محدد فهذا التبويب ممنوع.
+# - إن لم توجد صلاحيات تبويبات يُستخدم مستوى المديول القديم كما هو.
+def has_permission(user, module, action="view", scope=None):
 	if not user:
 		return False
 	if user.get("role") == "admin":
 		return True
-	level = user_permissions(user).get(module, "none")
-	return LEVELS.get(level, 0) >= LEVELS.get(action, 0)
+	perms = user_permissions(user)
+	if scope:
+		scoped_key = "%s.%s" % (module, scope)
+		if scoped_key in perms:
+			return _perm_entry_allows(perms.get(scoped_key), action)
+		if _module_scoped_entries(perms, module):
+			return False
+		return _perm_entry_allows(perms.get(module, "none"), action)
+	# [تعديل 2026-12-22] يُسمح بدخول المديول إذا سمحت به صلاحية المديول أو أي صلاحية تبويب
+	scoped = _module_scoped_entries(perms, module)
+	if module in perms and _perm_entry_allows(perms.get(module), action):
+		return True
+	if scoped:
+		return any(_perm_entry_allows(value, action) for value in scoped)
+	return False
 
 
 def can_access_branch(user, branch_id):
@@ -156,8 +273,19 @@ class Ctx:
 			"ip": getattr(frappe.local, "request", None) and frappe.local.request.remote_addr or "",
 		})
 
-	def require_permission(self, module, action="view"):
-		if not has_permission(self.user, module, action):
+	# [تعطيل 2026-12-22] الكود الأصلي بدون نطاق تبويب
+	# def require_permission(self, module, action="view"):
+	# 	if not has_permission(self.user, module, action):
+	# 		raise ApiError("لا تملك صلاحية لهذا الإجراء", 403)
+	# [إضافة 2026-12-22] require_permission مع نطاق اختياري للتبويب
+	def require_permission(self, module, action="view", scope=None):
+		if not has_permission(self.user, module, action, scope):
+			raise ApiError("لا تملك صلاحية لهذا الإجراء", 403)
+
+	# [إضافة 2026-12-23] فحص صلاحية تبويب واحد على الأقل من قائمة تبويبات مديول
+	# يُستخدم للمسارات المشتركة بين أكثر من تبويب (مثل /db/status بين قاعدة البيانات والنسخ)
+	def require_any_scope_permission(self, module, scopes, action="view"):
+		if not any(has_permission(self.user, module, action, scope) for scope in scopes):
 			raise ApiError("لا تملك صلاحية لهذا الإجراء", 403)
 
 	def scope_branch(self, branch_id):
@@ -818,6 +946,10 @@ def attendance_export(ctx):
 			"department": departments.get(r.get("departmentId"), ""), "branch": branches.get(r.get("branchId"), ""),
 			"shift": r.get("shiftName") or "", "checkIn": r.get("checkIn") or "", "checkOut": r.get("checkOut") or "",
 			"late": num(r.get("lateMinutes")), "early": num(r.get("earlyMinutes")), "overtime": num(r.get("overtimeMinutes")),
+			# [إضافة 2026-12-25] حالات الفترات (غائب/حاضر/تأخير) في التصدير
+			"periods": " | ".join("%s: %s" % (s.get("name") or "فترة",
+			                                    s.get("statusLabel") or ("حاضر" if (s.get("in") or s.get("out")) else "—"))
+			                       for s in r.get("shiftPeriods") or []),
 			"status": ATTENDANCE_STATUS_LABELS.get(r.get("status"), r.get("status") or ""),
 			"source": ATTENDANCE_SOURCE_LABELS.get(r.get("source"), r.get("source") or ""),
 		} for r in rows]
@@ -827,6 +959,7 @@ def attendance_export(ctx):
 		           {"key": "shift", "label": "الدوام"}, {"key": "checkIn", "label": "الحضور"},
 		           {"key": "checkOut", "label": "الانصراف"}, {"key": "late", "label": "تأخير (د)"},
 		           {"key": "early", "label": "انصراف مبكر (د)"}, {"key": "overtime", "label": "إضافي (د)"},
+		           {"key": "periods", "label": "الفترات"},
 		           {"key": "status", "label": "الحالة"}, {"key": "source", "label": "المصدر"}]
 
 	if not rows:
@@ -3301,12 +3434,16 @@ def self_review_request(ctx, req_id):
 
 
 # ═════════ المستخدمون والتدقيق ═════════
-@route("GET", r"/users", permission=("users", "view"))
+# [تعطيل 2026-12-23] @route("GET", r"/users", permission=("users", "view"))
+# [تعديل 2026-12-23] تبويب «المستخدمون»
+@route("GET", r"/users", permission=("users", "view", "list"))
 def users_list(ctx):
 	return {"data": [sanitize_user(u) for u in ctx.state.get("users") or []], "roles": ROLE_PRESETS, "modules": MODULES}
 
 
-@route("POST", r"/users/(?P<user_id>[^/]+)/reset-password", permission=("users", "edit"))
+# [تعطيل 2026-12-23] @route("POST", r"/users/(?P<user_id>[^/]+)/reset-password", permission=("users", "edit"))
+# [تعديل 2026-12-23] تبويب «المستخدمون»
+@route("POST", r"/users/(?P<user_id>[^/]+)/reset-password", permission=("users", "edit", "list"))
 def users_reset_password(ctx, user_id):
 	user = next((u for u in ctx.state.get("users") or [] if u.get("id") == user_id), None)
 	if not user:
@@ -3354,7 +3491,9 @@ def _new_self_user(state, emp, password="", username=""):
 	return user, password
 
 
-@route("POST", r"/employees/(?P<emp_id>[^/]+)/self-account", permission=("users", "add"))
+# [تعطيل 2026-12-23] @route("POST", r"/employees/(?P<emp_id>[^/]+)/self-account", permission=("users", "add"))
+# [تعديل 2026-12-23] تبويب «المستخدمون»
+@route("POST", r"/employees/(?P<emp_id>[^/]+)/self-account", permission=("users", "add", "list"))
 def employee_self_account(ctx, emp_id):
 	"""إنشاء أو تحديث حساب خدمة ذاتية للموظف مع ربطه بملفه الوظيفي."""
 	s = ctx.state
@@ -3391,7 +3530,9 @@ def employee_self_account(ctx, emp_id):
 	        "message": "تم إنشاء حساب الخدمة الذاتية"}
 
 
-@route("POST", r"/users/self-accounts", permission=("users", "add"))
+# [تعطيل 2026-12-23] @route("POST", r"/users/self-accounts", permission=("users", "add"))
+# [تعديل 2026-12-23] تبويب «المستخدمون»
+@route("POST", r"/users/self-accounts", permission=("users", "add", "list"))
 def users_self_accounts_bulk(ctx):
 	"""إنشاء حساب خدمة ذاتية لكل الموظفين النشطين الذين ليس لديهم حساب بعد."""
 	s = ctx.state
@@ -3413,7 +3554,9 @@ def users_self_accounts_bulk(ctx):
 	        "message": "تم إنشاء %s حساب خدمة ذاتية" % len(created)}
 
 
-@route("GET", r"/audit", permission=("audit", "view"))
+# [تعطيل 2026-12-23] @route("GET", r"/audit", permission=("audit", "view"))
+# [تعديل 2026-12-23] تبويب «سجل التدقيق» داخل «المستخدمون والصلاحيات» + فلتر «إلى تاريخ»
+@route("GET", r"/audit", permission=("users", "view", "audit"))
 def audit_list(ctx):
 	rows = list(reversed(ctx.state.get("auditLog") or []))
 	if ctx.query.get("module"):
@@ -3421,7 +3564,11 @@ def audit_list(ctx):
 	if ctx.query.get("userId"):
 		rows = [r for r in rows if r.get("userId") == ctx.query["userId"]]
 	if ctx.query.get("from"):
-		rows = [r for r in rows if r.get("at", "") >= date_only(ctx.query["from"])]
+		start = date_only(ctx.query["from"])
+		rows = [r for r in rows if (date_only(r.get("at")) or str(r.get("at") or "")[:10]) >= start]
+	if ctx.query.get("to"):
+		end = date_only(ctx.query["to"])
+		rows = [r for r in rows if (date_only(r.get("at")) or str(r.get("at") or "")[:10]) <= end]
 	limit = int(num(ctx.query.get("limit")) or 500)
 	return {"data": rows[:limit]}
 
@@ -3438,6 +3585,14 @@ def settings_save(ctx):
 	s = ctx.state
 	body = ctx.body or {}
 	payload = body.get("settings", body)
+	# [إضافة 2026-12-23] فحص صلاحية تعديل تبويب الإعدادات الذي يخصه الطلب
+	# (العام / البصمة / الإشعارات) — أي تبويب آخر يُعتبر تعديلًا عامًا
+	payload_dict = payload if isinstance(payload, dict) else {}
+	save_scopes = [scope for scope, key in (("fingerprint", "fingerprintDevice"),
+	                                         ("notifications", "notifications"))
+	               if key in payload_dict] or ["general"]
+	for save_scope in save_scopes:
+		ctx.require_permission("settings", "edit", save_scope)
 	s["settings"] = {**(s.get("settings") or {}), **(payload or {})}
 	if isinstance(payload, dict) and isinstance(payload.get("notifications"), dict):
 		s["settings"]["notifications"] = {**((s.get("settings") or {}).get("notifications") or {}), **payload["notifications"]}
@@ -3460,6 +3615,8 @@ def settings_save(ctx):
 
 @route("GET", r"/system/network", permission=("settings", "view"))
 def system_network(ctx):
+	# [إضافة 2026-12-23] يُسمح بتبويب الشبكة أو تبويب البصمة (يستخدمه لربط الوسيط)
+	ctx.require_any_scope_permission("settings", ("network", "fingerprint"), "view")
 	return {"data": {"host": frappe.local.site, "serverTime": engine._now(), "db": "mariadb"}}
 
 
@@ -3478,27 +3635,37 @@ def _db_status_payload(ctx):
 
 @route("GET", r"/db/status", permission=("settings", "view"))
 def db_status(ctx):
+	# [إضافة 2026-12-23] يُسمح بتبويب قاعدة البيانات أو تبويب النسخ والاستعادة
+	ctx.require_any_scope_permission("settings", ("database", "backup"), "view")
 	return {"data": _db_status_payload(ctx)}
 
 
-@route("POST", r"/db/test", permission=("settings", "edit"))
+# [تعطيل 2026-12-23] @route("POST", r"/db/test", permission=("settings", "edit"))
+# [تعديل 2026-12-23] تبويب «قاعدة البيانات»
+@route("POST", r"/db/test", permission=("settings", "edit", "database"))
 def db_test(ctx):
 	result = {"ok": True, "type": "frappe", "site": frappe.local.site,
 	          "message": "التخزين داخل قاعدة بيانات الفرابي جاهز"}
 	return {"data": result, "message": result["message"]}
 
 
-@route("POST", r"/db/switch", permission=("settings", "edit"))
+# [تعطيل 2026-12-23] @route("POST", r"/db/switch", permission=("settings", "edit"))
+# [تعديل 2026-12-23] تبويب «قاعدة البيانات»
+@route("POST", r"/db/switch", permission=("settings", "edit", "database"))
 def db_switch(ctx):
 	raise ApiError("التخزين مُدار من قاعدة بيانات الفرابي — لا يمكن التبديل إلى قاعدة خارجية", 400)
 
 
-@route("GET", r"/db/backups", permission=("settings", "view"))
+# [تعطيل 2026-12-23] @route("GET", r"/db/backups", permission=("settings", "view"))
+# [تعديل 2026-12-23] تبويب «النسخ والاستعادة»
+@route("GET", r"/db/backups", permission=("settings", "view", "backup"))
 def db_backups(ctx):
 	return {"data": files.list_backups()}
 
 
-@route("POST", r"/db/backup", permission=("settings", "edit"))
+# [تعطيل 2026-12-23] @route("POST", r"/db/backup", permission=("settings", "edit"))
+# [تعديل 2026-12-23] تبويب «النسخ والاستعادة» — إنشاء نسخة = إضافة
+@route("POST", r"/db/backup", permission=("settings", "add", "backup"))
 def db_backup(ctx):
 	result = files.create_backup(ctx.state, ctx.body.get("passphrase"), ctx.body.get("encrypt") is not False)
 	ctx.audit("backup", "settings", "settings", "", "إنشاء نسخة احتياطية %s" % result["name"])
@@ -3507,7 +3674,9 @@ def db_backup(ctx):
 	        "message": "تم إنشاء النسخة الاحتياطية"}
 
 
-@route("GET", r"/db/backups/(?P<name>[^/]+)/download", permission=("settings", "view"))
+# [تعطيل 2026-12-23] @route("GET", r"/db/backups/(?P<name>[^/]+)/download", permission=("settings", "view"))
+# [تعديل 2026-12-23] تبويب «النسخ والاستعادة»
+@route("GET", r"/db/backups/(?P<name>[^/]+)/download", permission=("settings", "view", "backup"))
 def db_backup_file(ctx, name):
 	try:
 		content = files.read_backup_file(name)
@@ -3517,7 +3686,9 @@ def db_backup_file(ctx, name):
 	return _download(content, name)
 
 
-@route("POST", r"/db/backup/download", permission=("settings", "view"))
+# [تعطيل 2026-12-23] @route("POST", r"/db/backup/download", permission=("settings", "view"))
+# [تعديل 2026-12-23] تبويب «النسخ والاستعادة» — إنشاء نسخة = إضافة
+@route("POST", r"/db/backup/download", permission=("settings", "add", "backup"))
 def db_backup_download(ctx):
 	result = files.create_backup(ctx.state, ctx.body.get("passphrase"), ctx.body.get("encrypt") is not False)
 	ctx.audit("backup", "settings", "settings", "", "تنزيل نسخة احتياطية %s" % result["name"])
@@ -3525,7 +3696,9 @@ def db_backup_download(ctx):
 	return _download(result["buffer"], result["name"])
 
 
-@route("POST", r"/db/restore", permission=("settings", "delete"))
+# [تعطيل 2026-12-23] @route("POST", r"/db/restore", permission=("settings", "delete"))
+# [تعديل 2026-12-23] تبويب «النسخ والاستعادة» — الاستعادة = حذف/استبدال
+@route("POST", r"/db/restore", permission=("settings", "delete", "backup"))
 def db_restore(ctx):
 	upload = ctx.body.get("__file")
 	if not upload:
@@ -3548,7 +3721,9 @@ def db_restore(ctx):
 	return {"ok": True, "message": "تمت استعادة البيانات بنجاح"}
 
 
-@route("POST", r"/db/encryption", permission=("settings", "delete"))
+# [تعطيل 2026-12-23] @route("POST", r"/db/encryption", permission=("settings", "delete"))
+# [تعديل 2026-12-23] تشفير التخزين يخص تبويب «الأمان» وصلاحية التعديل
+@route("POST", r"/db/encryption", permission=("settings", "edit", "security"))
 def db_encryption(ctx):
 	enabled = ctx.body.get("encryptAtRest") is not False
 	ctx.state.setdefault("settings", {})["encryptAtRest"] = enabled
@@ -3689,19 +3864,31 @@ def export_employees(ctx):
 
 
 # ═════════ CRUD عام للمجموعات ═════════
-def _collection_module(name):
-	return COLLECTION_MODULE.get(name)
+# [تعديل 2026-12-23] ترجع دالة واحدة المديول والنطاق لكل مجموعة
+# (المستخدمون → list، وسجل التدقيق → audit، والمجموعات المحاسبية حسب تبويباتها)
+def _collection_permissions(name):
+	module = COLLECTION_MODULE.get(name)
+	if name in COLLECTION_PERMISSIONS:
+		return COLLECTION_PERMISSIONS[name]
+	return module, None
+
+
+# [إضافة 2026-12-22] ملخص السند بدون تفاصيل البنود والملاحظات
+# يُستخدم لمن لا يملك صلاحية الاطلاع على تفاصيل السندات والقيود.
+def _voucher_summary(voucher):
+	if not isinstance(voucher, dict):
+		return voucher
+	return {key: value for key, value in voucher.items() if key not in ("lines", "notes")}
 
 
 @route("GET", r"/collections/(?P<name>[^/]+)")
 def collection_list(ctx, name):
-	module = _collection_module(name)
+	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
-	if name not in PROTECTED_COLLECTIONS:
-		ctx.require_permission(module, "view")
-	else:
-		ctx.require_permission("audit" if name == "auditLog" else "notifications", "view")
+	# [تعطيل 2026-12-22] ctx.require_permission(module, "view")
+	# [تعديل 2026-12-23] فحص صلاحية التبويب الموحد للمجموعة (يشمل سجل التدقيق والمستخدمين)
+	ctx.require_permission(module, "view", scope)
 	rows = ctx.state.get(name)
 	if isinstance(rows, dict):
 		return {"data": rows}
@@ -3730,15 +3917,20 @@ def collection_list(ctx, name):
 		rows = rows[:limit]
 	if name == "users":
 		rows = [sanitize_user(r) for r in rows]
+	# [إضافة 2026-12-22] إخفاء بنود السند وملاحظاته عمن لا يملك صلاحية الاطلاع على التفاصيل
+	if name == "vouchers" and not has_permission(ctx.user, "accounts", "details", "vouchers"):
+		rows = [_voucher_summary(r) for r in rows]
 	return {"data": rows}
 
 
 @route("POST", r"/collections/(?P<name>[^/]+)")
 def collection_create(ctx, name):
-	module = _collection_module(name)
+	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
-	ctx.require_permission(module, "add")
+	# [تعطيل 2026-12-22] ctx.require_permission(module, "add")
+	# [إضافة 2026-12-22] فحص صلاحية تبويب المجموعة المحاسبية إن وُجد
+	ctx.require_permission(module, "add", scope)
 	if name in SERVER_ONLY:
 		raise ApiError("هذه المجموعة للنظام فقط", 403)
 	payload = _normalize_record(name, ctx.body)
@@ -3759,10 +3951,12 @@ def collection_create(ctx, name):
 
 @route("PUT", r"/collections/(?P<name>[^/]+)/(?P<record_id>[^/]+)")
 def collection_update(ctx, name, record_id):
-	module = _collection_module(name)
+	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
-	ctx.require_permission(module, "edit")
+	# [تعطيل 2026-12-22] ctx.require_permission(module, "edit")
+	# [إضافة 2026-12-22] فحص صلاحية تبويب المجموعة المحاسبية إن وُجد
+	ctx.require_permission(module, "edit", scope)
 	if name in SERVER_ONLY or (name in PROTECTED_COLLECTIONS and not has_permission(ctx.user, module, "edit")):
 		raise ApiError("لا يمكن تعديل هذه المجموعة", 403)
 	rows = ctx.state.get(name)
@@ -3790,10 +3984,12 @@ def collection_update(ctx, name, record_id):
 
 @route("DELETE", r"/collections/(?P<name>[^/]+)/(?P<record_id>[^/]+)")
 def collection_delete(ctx, name, record_id):
-	module = _collection_module(name)
+	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
-	ctx.require_permission(module, "delete")
+	# [تعطيل 2026-12-22] ctx.require_permission(module, "delete")
+	# [إضافة 2026-12-22] فحص صلاحية تبويب المجموعة المحاسبية إن وُجد
+	ctx.require_permission(module, "delete", scope)
 	if name in SERVER_ONLY:
 		raise ApiError("هذه المجموعة للنظام فقط", 403)
 	rows = ctx.state.get(name)
@@ -3844,8 +4040,11 @@ def _normalize_record(name, payload, existing=None):
 			copy_payload["username"] = copy_payload["name"]
 		if existing and existing.get("id"):
 			copy_payload["id"] = existing["id"]
-		if not isinstance(copy_payload.get("permissions"), dict):
-			copy_payload["permissions"] = {}
+		# [تعطيل 2026-12-22] التحقق القديم من نوع الصلاحيات فقط
+		# if not isinstance(copy_payload.get("permissions"), dict):
+		# 	copy_payload["permissions"] = {}
+		# [إضافة 2026-12-22] تنظيف الصلاحيات ودعم تبويبات إدارة الحسابات والصلاحيات المتعددة
+		copy_payload["permissions"] = normalize_user_permissions(copy_payload.get("permissions"))
 		copy_payload.setdefault("active", True)
 	if name == "employees":
 		for key in ("baseSalary", "wage", "leaveBalance", "gosiBase"):
@@ -3999,7 +4198,9 @@ def _ensure_period_open(state, date):
 		               % (date_only(date) or date), 409)
 
 
-@route("GET", r"/accounts/summary", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/accounts/summary", permission=("accounts", "view"))
+# [تعديل 2026-12-22] ملخص النظرة العامة ضمن تبويب «نظرة عامة»
+@route("GET", r"/accounts/summary", permission=("accounts", "view", "overview"))
 def accounts_summary(ctx):
 	_accounts_collection(ctx)
 	return {"data": accounting.summary(ctx.state, ctx.query.get("currency") or "")}
@@ -4012,7 +4213,9 @@ def accounts_tree(ctx):
 	                              ctx.query.get("currency") or "")}
 
 
-@route("GET", r"/accounts/next-code", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/accounts/next-code", permission=("accounts", "view"))
+# [تعديل 2026-12-22] توليد كود الحساب التالي ضمن تبويب «شجرة الحسابات»
+@route("GET", r"/accounts/next-code", permission=("accounts", "view", "chart"))
 def accounts_next_code(ctx):
 	_accounts_collection(ctx)
 	try:
@@ -4022,7 +4225,9 @@ def accounts_next_code(ctx):
 	return {"data": {"code": code}}
 
 
-@route("GET", r"/accounts/mapping", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/accounts/mapping", permission=("accounts", "view"))
+# [تعديل 2026-12-22] ربط الربط المحاسبي بتبويب «الربط المحاسبي»
+@route("GET", r"/accounts/mapping", permission=("accounts", "view", "integration"))
 def accounts_mapping(ctx):
 	_accounts_collection(ctx)
 	current = accounting.mapping(ctx.state)
@@ -4031,7 +4236,9 @@ def accounts_mapping(ctx):
 	return {"data": {"mapping": current, "rows": rows, "events": accounting.EVENT_LABELS}}
 
 
-@route("PUT", r"/accounts/mapping", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("PUT", r"/accounts/mapping", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] حفظ الربط المحاسبي ضمن تبويب «الربط المحاسبي»
+@route("PUT", r"/accounts/mapping", permission=("accounts", "edit", "integration"))
 def accounts_mapping_save(ctx):
 	_accounts_collection(ctx)
 	body = ctx.body if isinstance(ctx.body, dict) else {}
@@ -4052,7 +4259,9 @@ def accounts_mapping_save(ctx):
 	return {"data": saved, "message": "تم حفظ الربط المحاسبي"}
 
 
-@route("POST", r"/accounts/postings/sync", permission=("accounts", "add"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounts/postings/sync", permission=("accounts", "add"))
+# [تعديل 2026-12-22] ترحيل القيود الناقصة ضمن تبويب «الربط المحاسبي»
+@route("POST", r"/accounts/postings/sync", permission=("accounts", "add", "integration"))
 def accounts_postings_sync(ctx):
 	"""ترحيل القيود الناقصة لكل العمليات المالية السابقة (رواتب، نهاية خدمة، سلف)."""
 	s = ctx.state
@@ -4109,7 +4318,9 @@ def accounts_postings_sync(ctx):
 	                                                         (" — تعذّر ترحيل %s" % len(failed)) if failed else "")}
 
 
-@route("POST", r"/accounts", permission=("accounts", "add"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounts", permission=("accounts", "add"))
+# [تعديل 2026-12-22] إضافة حساب ضمن تبويب «شجرة الحسابات»
+@route("POST", r"/accounts", permission=("accounts", "add", "chart"))
 def accounts_create(ctx):
 	rows = _accounts_collection(ctx)
 	body = ctx.body
@@ -4161,7 +4372,9 @@ def _ensure_no_cycle(state, account, parent_id):
 		guard += 1
 
 
-@route("PUT", r"/accounts/(?P<account_id>[^/]+)", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("PUT", r"/accounts/(?P<account_id>[^/]+)", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] تعديل حساب ضمن تبويب «شجرة الحسابات»
+@route("PUT", r"/accounts/(?P<account_id>[^/]+)", permission=("accounts", "edit", "chart"))
 def accounts_update(ctx, account_id):
 	rows = _accounts_collection(ctx)
 	record = next((a for a in rows if a.get("id") == account_id), None)
@@ -4205,7 +4418,9 @@ def accounts_update(ctx, account_id):
 	return {"data": record, "message": "تم حفظ الحساب"}
 
 
-@route("DELETE", r"/accounts/(?P<account_id>[^/]+)", permission=("accounts", "delete"))
+# [تعطيل 2026-12-22] @route("DELETE", r"/accounts/(?P<account_id>[^/]+)", permission=("accounts", "delete"))
+# [تعديل 2026-12-22] حذف حساب ضمن تبويب «شجرة الحسابات»
+@route("DELETE", r"/accounts/(?P<account_id>[^/]+)", permission=("accounts", "delete", "chart"))
 def accounts_delete(ctx, account_id):
 	rows = _accounts_collection(ctx)
 	record = next((a for a in rows if a.get("id") == account_id), None)
@@ -4246,7 +4461,9 @@ def currencies_convert(ctx):
 	                "rate": round(num(source.get("rate")) / num(target.get("rate") or 1), 6)}}
 
 
-@route("POST", r"/currencies", permission=("accounts", "add"))
+# [تعطيل 2026-12-22] @route("POST", r"/currencies", permission=("accounts", "add"))
+# [تعديل 2026-12-22] إضافة عملة ضمن تبويب «العملات وأسعار الصرف»
+@route("POST", r"/currencies", permission=("accounts", "add", "currencies"))
 def currencies_create(ctx):
 	rows = accounting.ensure_currencies(ctx.state)
 	body = ctx.body if isinstance(ctx.body, dict) else {}
@@ -4271,7 +4488,9 @@ def currencies_create(ctx):
 	return {"data": record, "message": "تمت إضافة العملة"}
 
 
-@route("PUT", r"/currencies/(?P<currency_id>[^/]+)", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("PUT", r"/currencies/(?P<currency_id>[^/]+)", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] تعديل عملة ضمن تبويب «العملات وأسعار الصرف»
+@route("PUT", r"/currencies/(?P<currency_id>[^/]+)", permission=("accounts", "edit", "currencies"))
 def currencies_update(ctx, currency_id):
 	rows = accounting.ensure_currencies(ctx.state)
 	record = next((c for c in rows if c.get("id") == currency_id or str(c.get("code")).upper() == currency_id.upper()), None)
@@ -4298,7 +4517,9 @@ def currencies_update(ctx, currency_id):
 	return {"data": record, "message": "تم حفظ العملة"}
 
 
-@route("DELETE", r"/currencies/(?P<currency_id>[^/]+)", permission=("accounts", "delete"))
+# [تعطيل 2026-12-22] @route("DELETE", r"/currencies/(?P<currency_id>[^/]+)", permission=("accounts", "delete"))
+# [تعديل 2026-12-22] حذف عملة ضمن تبويب «العملات وأسعار الصرف»
+@route("DELETE", r"/currencies/(?P<currency_id>[^/]+)", permission=("accounts", "delete", "currencies"))
 def currencies_delete(ctx, currency_id):
 	rows = accounting.ensure_currencies(ctx.state)
 	record = next((c for c in rows if c.get("id") == currency_id), None)
@@ -4317,8 +4538,14 @@ def currencies_delete(ctx, currency_id):
 	return {"ok": True, "message": "تم حذف العملة"}
 
 
-@route("POST", r"/accounts/(?P<account_id>[^/]+)/currency-split", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounts/(?P<account_id>[^/]+)/currency-split", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] يقبل تعديل شجرة الحسابات أو تعديل العملات (الزر موجود في التبويبين)
+@route("POST", r"/accounts/(?P<account_id>[^/]+)/currency-split")
 def accounts_currency_split(ctx, account_id):
+	# [إضافة 2026-12-22] فحص صلاحية تبويب شجرة الحسابات أو تبويب العملات
+	if not (has_permission(ctx.user, "accounts", "edit", "chart")
+	        or has_permission(ctx.user, "accounts", "edit", "currencies")):
+		raise ApiError("لا تملك صلاحية لهذا الإجراء", 403)
 	_accounts_collection(ctx)
 	body = ctx.body if isinstance(ctx.body, dict) else {}
 	try:
@@ -4331,7 +4558,9 @@ def accounts_currency_split(ctx, account_id):
 
 
 # ═════════ الإقفال السنوي ═════════
-@route("GET", r"/accounting/year-end", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/accounting/year-end", permission=("accounts", "view"))
+# [تعديل 2026-12-22] معاينة الإقفال السنوي ضمن تبويب «الإقفال السنوي»
+@route("GET", r"/accounting/year-end", permission=("accounts", "view", "yearEnd"))
 def year_end_status(ctx):
 	_accounts_collection(ctx)
 	accounting.ensure_currencies(ctx.state)
@@ -4348,7 +4577,9 @@ def year_end_status(ctx):
 	return {"data": data}
 
 
-@route("POST", r"/accounting/year-end/close", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounting/year-end/close", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] إقفال السنة ضمن تبويب «الإقفال السنوي»
+@route("POST", r"/accounting/year-end/close", permission=("accounts", "edit", "yearEnd"))
 def year_end_close(ctx):
 	_accounts_collection(ctx)
 	body = ctx.body if isinstance(ctx.body, dict) else {}
@@ -4364,7 +4595,9 @@ def year_end_close(ctx):
 	return {"data": result, "message": "تم إقفال السنة %d وقفل الفترة حتى %s" % (year, result["voucher"]["date"])}
 
 
-@route("POST", r"/accounting/year-end/reopen", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounting/year-end/reopen", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] إعادة فتح السنة ضمن تبويب «الإقفال السنوي»
+@route("POST", r"/accounting/year-end/reopen", permission=("accounts", "edit", "yearEnd"))
 def year_end_reopen(ctx):
 	_accounts_collection(ctx)
 	body = ctx.body if isinstance(ctx.body, dict) else {}
@@ -4382,7 +4615,9 @@ def year_end_reopen(ctx):
 	return {"data": result, "message": "تم إعادة فتح السنة %d" % year}
 
 
-@route("GET", r"/vouchers", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/vouchers", permission=("accounts", "view"))
+# [تعديل 2026-12-22] عرض السندات ضمن تبويب «السندات والقيود»
+@route("GET", r"/vouchers", permission=("accounts", "view", "vouchers"))
 def vouchers_list(ctx):
 	rows = _vouchers_collection(ctx)
 	vtype = ctx.query.get("type") or ""
@@ -4406,10 +4641,15 @@ def vouchers_list(ctx):
 		out.append(voucher)
 	out.sort(key=lambda v: (date_only(v.get("date")), str(v.get("number"))), reverse=True)
 	limit = int(num(ctx.query.get("limit")) or 500)
+	# [إضافة 2026-12-22] من لا يملك صلاحية الاطلاع على تفاصيل السندات لا تصله البنود والملاحظات
+	if not has_permission(ctx.user, "accounts", "details", "vouchers"):
+		out = [_voucher_summary(v) for v in out]
 	return {"data": out[:limit], "total": len(out)}
 
 
-@route("GET", r"/vouchers/next-number", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/vouchers/next-number", permission=("accounts", "view"))
+# [تعديل 2026-12-22] رقم السند التالي ضمن تبويب «السندات والقيود»
+@route("GET", r"/vouchers/next-number", permission=("accounts", "view", "vouchers"))
 def vouchers_next_number(ctx):
 	_vouchers_collection(ctx)
 	vtype = ctx.query.get("type") or "journal"
@@ -4418,12 +4658,17 @@ def vouchers_next_number(ctx):
 	return {"data": {"number": accounting.next_voucher_number(ctx.state, vtype, ctx.query.get("date") or "")}}
 
 
-@route("GET", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "view"))
+# [تعديل 2026-12-22] تفاصيل السند تتطلب صلاحية تبويب السندات + صلاحية الاطلاع على التفاصيل
+@route("GET", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "view", "vouchers"))
 def vouchers_get(ctx, voucher_id):
 	rows = _vouchers_collection(ctx)
 	record = next((v for v in rows if v.get("id") == voucher_id), None)
 	if not record:
 		raise ApiError("السند غير موجود", 404)
+	# [إضافة 2026-12-22] منع عرض التفاصيل الكاملة (البنود والملاحظات) بدون صلاحية «الاطلاع على التفاصيل»
+	if not has_permission(ctx.user, "accounts", "details", "vouchers"):
+		raise ApiError("لا تملك صلاحية الاطلاع على تفاصيل السندات والقيود", 403)
 	return {"data": record}
 
 
@@ -4471,7 +4716,9 @@ def _prepare_voucher(ctx, payload, existing=None):
 	return record
 
 
-@route("POST", r"/vouchers", permission=("accounts", "add"))
+# [تعطيل 2026-12-22] @route("POST", r"/vouchers", permission=("accounts", "add"))
+# [تعديل 2026-12-22] إنشاء سند ضمن تبويب «السندات والقيود»
+@route("POST", r"/vouchers", permission=("accounts", "add", "vouchers"))
 def vouchers_create(ctx):
 	_vouchers_collection(ctx)
 	_ensure_period_open(ctx.state, ctx.body.get("date") or today_iso())
@@ -4492,7 +4739,9 @@ def vouchers_create(ctx):
 	return {"data": record, "message": "تم حفظ السند"}
 
 
-@route("PUT", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("PUT", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] تعديل سند ضمن تبويب «السندات والقيود»
+@route("PUT", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "edit", "vouchers"))
 def vouchers_update(ctx, voucher_id):
 	rows = _vouchers_collection(ctx)
 	record = next((v for v in rows if v.get("id") == voucher_id), None)
@@ -4519,7 +4768,9 @@ def vouchers_update(ctx, voucher_id):
 	return {"data": record, "message": "تم حفظ السند"}
 
 
-@route("POST", r"/vouchers/(?P<voucher_id>[^/]+)/post", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("POST", r"/vouchers/(?P<voucher_id>[^/]+)/post", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] ترحيل سند ضمن تبويب «السندات والقيود»
+@route("POST", r"/vouchers/(?P<voucher_id>[^/]+)/post", permission=("accounts", "edit", "vouchers"))
 def vouchers_post(ctx, voucher_id):
 	rows = _vouchers_collection(ctx)
 	record = next((v for v in rows if v.get("id") == voucher_id), None)
@@ -4537,7 +4788,9 @@ def vouchers_post(ctx, voucher_id):
 	return {"data": record, "message": "تم ترحيل السند"}
 
 
-@route("POST", r"/vouchers/(?P<voucher_id>[^/]+)/cancel", permission=("accounts", "edit"))
+# [تعطيل 2026-12-22] @route("POST", r"/vouchers/(?P<voucher_id>[^/]+)/cancel", permission=("accounts", "edit"))
+# [تعديل 2026-12-22] إلغاء سند ضمن تبويب «السندات والقيود»
+@route("POST", r"/vouchers/(?P<voucher_id>[^/]+)/cancel", permission=("accounts", "edit", "vouchers"))
 def vouchers_cancel(ctx, voucher_id):
 	rows = _vouchers_collection(ctx)
 	record = next((v for v in rows if v.get("id") == voucher_id), None)
@@ -4551,7 +4804,9 @@ def vouchers_cancel(ctx, voucher_id):
 	return {"data": record, "message": "تم إلغاء السند"}
 
 
-@route("DELETE", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "delete"))
+# [تعطيل 2026-12-22] @route("DELETE", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "delete"))
+# [تعديل 2026-12-22] حذف سند ضمن تبويب «السندات والقيود»
+@route("DELETE", r"/vouchers/(?P<voucher_id>[^/]+)", permission=("accounts", "delete", "vouchers"))
 def vouchers_delete(ctx, voucher_id):
 	rows = _vouchers_collection(ctx)
 	record = next((v for v in rows if v.get("id") == voucher_id), None)
@@ -4566,7 +4821,9 @@ def vouchers_delete(ctx, voucher_id):
 	return {"ok": True, "message": "تم حذف السند"}
 
 
-@route("GET", r"/accounts/statement", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/accounts/statement", permission=("accounts", "view"))
+# [تعديل 2026-12-22] كشف الحساب ضمن تبويب «كشف حساب»
+@route("GET", r"/accounts/statement", permission=("accounts", "view", "statement"))
 def accounts_statement(ctx):
 	_accounts_collection(ctx)
 	account_id = ctx.query.get("accountId") or ""
@@ -4580,12 +4837,16 @@ def accounts_statement(ctx):
 	return {"data": data}
 
 
-@route("GET", r"/accounting/reports/catalog", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("GET", r"/accounting/reports/catalog", permission=("accounts", "view"))
+# [تعديل 2026-12-22] قائمة التقارير ضمن تبويب «التقارير المالية»
+@route("GET", r"/accounting/reports/catalog", permission=("accounts", "view", "reports"))
 def accounting_reports_catalog(ctx):
 	return {"data": accounting.report_catalog()}
 
 
-@route("POST", r"/accounting/reports/run", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounting/reports/run", permission=("accounts", "view"))
+# [تعديل 2026-12-22] تشغيل التقارير ضمن تبويب «التقارير المالية»
+@route("POST", r"/accounting/reports/run", permission=("accounts", "view", "reports"))
 def accounting_reports_run(ctx):
 	_accounts_collection(ctx)
 	report_id = ctx.body.get("reportId") or "trial_balance"
@@ -4596,7 +4857,9 @@ def accounting_reports_run(ctx):
 	return {"data": result}
 
 
-@route("POST", r"/accounting/reports/export", permission=("accounts", "view"))
+# [تعطيل 2026-12-22] @route("POST", r"/accounting/reports/export", permission=("accounts", "view"))
+# [تعديل 2026-12-22] تصدير التقارير ضمن تبويب «التقارير المالية»
+@route("POST", r"/accounting/reports/export", permission=("accounts", "view", "reports"))
 def accounting_reports_export(ctx):
 	_accounts_collection(ctx)
 	report_id = ctx.body.get("reportId") or "trial_balance"
@@ -4930,7 +5193,12 @@ def dispatch(path=None):
 				continue
 			if needs_auth:
 				_current_user(ctx)
-			if permission and not has_permission(ctx.user, permission[0], permission[1]):
+			# [تعطيل 2026-12-22] فحص الصلاحية القديم بدون نطاق التبويب
+			# if permission and not has_permission(ctx.user, permission[0], permission[1]):
+			# 	raise ApiError("لا تملك صلاحية لهذا الإجراء", 403)
+			# [إضافة 2026-12-22] قبول عنصر ثالث اختياري في الصلاحية هو نطاق التبويب
+			if permission and not has_permission(ctx.user, permission[0], permission[1],
+			                                     permission[2] if len(permission) > 2 else None):
 				raise ApiError("لا تملك صلاحية لهذا الإجراء", 403)
 			result = handler(ctx, **match.groupdict())
 			if result is None:

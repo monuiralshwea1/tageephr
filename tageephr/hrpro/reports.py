@@ -132,6 +132,8 @@ COLUMNS = {
 	                             column("employeeName", "الموظف"), column("branchName", "الفرع"), column("shiftName", "الدوام"),
 	                             column("periodName", "الفترة"), column("periodIn", "الحضور"), column("periodOut", "الانصراف"),
 	                             column("periodConfirm", "بصمة التأكيد"),
+	                             # [إضافة 2026-12-25] عمود حالة الفترة لكل صف
+	                             column("periodStatus", "حالة الفترة"),
 	                             column("periodLate", "تأخير الفترة", "number"), column("periodEarly", "انصراف مبكر", "number"),
 	                             column("lateMinutes", "تأخير اليوم", "number"), column("statusLabel", "الحالة")],
 	"duty_report": [column("date", "التاريخ", "date"), column("dayName", "اليوم"), column("employeeNumber", "الرقم"),
@@ -295,12 +297,16 @@ def period_values(row, with_confirm=False):
 	for index, slot in enumerate(row.get("shiftPeriods") or []):
 		in_time, out_time = slot.get("in") or "", slot.get("out") or ""
 		text = "%s — %s" % (in_time or "—", out_time or "—") if (in_time or out_time) else "—"
+		# [تعديل 2026-12-25] إظهار حالة كل فترة (غائب/حاضر/تأخير/مبكر) مع وقتها
+		label = slot.get("statusLabel") or ""
 		if slot.get("absent"):
-			text += " (غائب)"
-		if slot.get("lateMinutes"):
-			text += " (تأخير %d)" % slot["lateMinutes"]
+			label = label or "غائب"
+		elif slot.get("lateMinutes"):
+			label = label or ("تأخير %d" % slot["lateMinutes"])
 		elif slot.get("earlyMinutes"):
-			text += " (مبكر %d)" % slot["earlyMinutes"]
+			label = label or ("مبكر %d" % slot["earlyMinutes"])
+		if label:
+			text += " (%s)" % label
 		values["period:%s:%d" % (row.get("shiftId"), index)] = text
 		if with_confirm:
 			values["confirm:%s:%d" % (row.get("shiftId"), index)] = confirm_value(slot)
@@ -445,7 +451,8 @@ def run_report(state, report_id, filters=None, columns=None):
 				continue
 			emp = employees.get(r.get("empId")) or {}
 			shift = next((s for s in state.get("workShifts") or [] if s.get("id") == (r.get("shiftId") or emp.get("shiftId"))), {})
-			slots = period_slots(state, shift, sorted(punch_map.get("%s|%s" % (r.get("empId"), r.get("date")), set())))
+			# [تعديل 2026-12-25] تمرير الموظف لمعرفة إن كان ملزمًا بالبصمات
+			slots = period_slots(state, shift, sorted(punch_map.get("%s|%s" % (r.get("empId"), r.get("date")), set())), emp)
 			common = {
 				"date": r.get("date"), "dayName": weekday_name(r.get("date")),
 				"employeeNumber": r.get("employeeNumber") or emp.get("employeeNumber") or "",
@@ -458,11 +465,15 @@ def run_report(state, report_id, filters=None, columns=None):
 			if not slots:
 				rows.append({**common, "periodName": "—", "periodIn": r.get("checkIn") or "",
 				             "periodOut": r.get("checkOut") or "", "periodConfirm": "—",
+				             "periodStatus": "",
 				             "periodLate": 0, "periodEarly": 0})
 				continue
 			for slot in slots:
 				rows.append({**common, "periodName": slot.get("name") or "فترة", "periodIn": slot.get("in") or "",
 				             "periodOut": slot.get("out") or "", "periodConfirm": confirm_value(slot),
+				             # [إضافة 2026-12-25] حالة الفترة النصية
+				             "periodStatus": slot.get("statusLabel") or ("غائب" if slot.get("absent")
+				                             else ("حاضر" if (slot.get("in") or slot.get("out")) else "")),
 				             "periodLate": round2(slot.get("lateMinutes")),
 				             "periodEarly": round2(slot.get("earlyMinutes"))})
 

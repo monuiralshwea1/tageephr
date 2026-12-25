@@ -45,26 +45,45 @@ def period_confirm_mode(employee, period):
 	تأكيد» وحدها: لا تُطالب ببصمة دخول/خروج ولا تُحتسب بصمتها الناقصة، بينما تبقى
 	الفترات الأخرى مطالِبة ببصمتها.
 	"""
+	# [تعديل 2026-12-25] هذا التابع يخص بصمة التأكيد وحدها؛ إلزام الدخول والخروج
+	# يُقرأ من punches_required_for ولا يتأثر بإلغاء التأكيد.
 	mode = employee_confirm_mode(employee)
 	if mode != "device":
 		return mode
 	return "device" if (period or {}).get("confirmRequired", True) else "none"
 
 
+# ───── [تعطيل 2026-12-25] الكود الأصلي لـ confirmation_mode — معطّل ومحفوظ للرجوع إليه ─────
+# كان يعتبر الموظف «بدون تأكيد — حضور إداري» إذا كانت كل فترات دوامه لا تتطلب بصمة
+# تأكيد، فيُحسب حاضرًا بلا أي بصمة. وهذا سبب احتساب أيام بلا بصمات حضورًا.
+# def confirmation_mode(employee, info=None):
+# 	"""طريقة تأكيد الحضور الفعلية للموظف على مستوى اليوم.
+# 
+# 	إعداد الموظف يتقدّم على إعداد الدوام: 
+# 		device  = بصمة جهاز البصمة (الأصل)
+# 		both    = تُقبل بصمة الجهاز أو تأكيد النظام/الجوال
+# 		self    = تأكيد من النظام/الجوال فقط
+# 		none    = بدون تأكيد — حضور إداري لا يُحتسب غيابًا
+# 	وإذا عطّلت كل فترات الدوام التأكيد يُعامل الموظف كحضور إداري.
+# 	"""
+# 	mode = employee_confirm_mode(employee)
+# 	if mode == "device" and info and not any(p.get("confirmRequired", True) for p in info.get("periods") or []):
+# 		mode = "none"
+# 	return mode
+# ───── نهاية الكود الأصلي ─────
+# [تعديل 2026-12-25] طريقة تأكيد الحضور من ملف الموظف وحده.
+# «تأكيد الحضور مطلوب لهذه الفترة» في الدوام يخص بصمة التأكيد (البصمة الثالثة)
+# فقط، ولا يُلغي إلزام بصمتي الدخول والخروج.
 def confirmation_mode(employee, info=None):
-	"""طريقة تأكيد الحضور الفعلية للموظف على مستوى اليوم.
+	"""طريقة تأكيد الحضور على مستوى اليوم — من إعداد الموظف وحده."""
+	return employee_confirm_mode(employee)
 
-	إعداد الموظف يتقدّم على إعداد الدوام: 
-		device  = بصمة جهاز البصمة (الأصل)
-		both    = تُقبل بصمة الجهاز أو تأكيد النظام/الجوال
-		self    = تأكيد من النظام/الجوال فقط
-		none    = بدون تأكيد — حضور إداري لا يُحتسب غيابًا
-	وإذا عطّلت كل فترات الدوام التأكيد يُعامل الموظف كحضور إداري.
-	"""
-	mode = employee_confirm_mode(employee)
-	if mode == "device" and info and not any(p.get("confirmRequired", True) for p in info.get("periods") or []):
-		mode = "none"
-	return mode
+
+# [إضافة 2026-12-25] الفصل بين بصمة التأكيد وبين إلزام بصمتي الدخول والخروج.
+# كل موظف ملزم ببصمة الدخول والخروج في كل فترة، إلا الموظف المضبوط صراحة على
+# «بدون تأكيد — حضور إداري» (attendanceConfirmMode = none).
+def punches_required_for(employee):
+	return employee_confirm_mode(employee) != "none"
 
 
 def state_confirm_mode(state, emp_id):
@@ -235,10 +254,14 @@ def _period_match(times, start, end):
 	return sorted(matched)
 
 
+# [تعديل 2026-12-25] period_slots: الفترة بلا بصمة أو ببصمة واحدة أصبحت غائبة
+# (الكود الأصلي كان يعتبرها «بصمة ناقصة» أو غير غائبة). التعديل موضح داخل الدالة.
 def period_slots(state, shift, times, employee=None):
-	"""توزيع بصمات اليوم على فترات الدوام: دخول/خروج/تأخير/انصراف مبكر."""
+	"""توزيع بصمات اليوم على فترات الدوام: دخول/خروج/تأخير/انصراف مبكر وحالة كل فترة."""
 	settings = settings_grace(state)
 	periods = shift_periods(shift)
+	# [إضافة 2026-12-25] هل الموظف ملزم ببصمتي الدخول والخروج؟
+	needs_punches = punches_required_for(employee)
 	slots = []
 	for index, period in enumerate(periods):
 		grace = period["graceMinutes"] if period["graceMinutes"] is not None else settings["grace"]
@@ -250,7 +273,9 @@ def period_slots(state, shift, times, employee=None):
 		slot = {"name": period["name"], "startTime": _hhmm(period["start"] % 1440),
 		        "endTime": _hhmm(period["end"] % 1440), "in": "", "out": "",
 		        "lateMinutes": 0, "earlyMinutes": 0, "punches": len(matched),
-		        "confirmIn": "", "confirmLate": 0, "missingConfirm": False, "absent": False}
+		        "confirmIn": "", "confirmLate": 0, "missingConfirm": False, "absent": False,
+		        # [إضافة 2026-12-25] حالة الفترة وسبب الغياب للعرض
+		        "status": "", "statusLabel": "", "absentReason": ""}
 		if period.get("entryEnd") is not None:
 			slot["entryEndTime"] = _hhmm(period["entryEnd"] % 1440)
 		if period.get("lateAllowed") is not None:
@@ -287,15 +312,50 @@ def period_slots(state, shift, times, employee=None):
 				late_boundary = max(on_time, period["end"])
 				accept_until = late_boundary
 			slot["lateMinutes"] = int(round(max(0, min(first, late_boundary) - on_time)))
-			slot["absent"] = bool(period.get("confirmRequired", True)) and first > accept_until
-			if len(work) > 1 and last < period["end"] - early_grace:
+			# [تعطيل 2026-12-25] الكود الأصلي: الغياب مشروط بتأكيد الحضور فقط
+			# slot["absent"] = bool(period.get("confirmRequired", True)) and first > accept_until
+			# [تعديل 2026-12-25] الغياب يُطبق على كل فترة ملزمة بالبصمات:
+			# بصمة واحدة = غياب الفترة (حتى لو كانت في وقت مسموح)، وتجاوز نهاية
+			# التأخير المسموح + السماح = غياب الفترة.
+			if needs_punches:
+				if len(work) < 2:
+					slot["absent"] = True
+					slot["absentReason"] = "single_punch"
+				elif first > accept_until:
+					slot["absent"] = True
+					slot["absentReason"] = "late_limit"
+				elif last < period["end"] - early_grace:
+					slot["earlyMinutes"] = int(round(period["end"] - early_grace - last))
+			elif len(work) > 1 and last < period["end"] - early_grace:
 				slot["earlyMinutes"] = int(round(period["end"] - early_grace - last))
 			slot["missingConfirm"] = confirm_required and confirm_punch is None
+		elif needs_punches:
+			# [إضافة 2026-12-25] لا بصمة في الفترة = غياب الفترة
+			slot["absent"] = True
+			slot["absentReason"] = "no_punch"
+			slot["missingConfirm"] = False
 		if slot["absent"]:
 			# الفترة الغائبة لا تُنتج تأخيرًا أو انصرافًا مبكرًا (منعًا للخصم المزدوج)
 			slot["lateMinutes"] = 0
 			slot["earlyMinutes"] = 0
 			slot["missingConfirm"] = False
+		# [إضافة 2026-12-25] حالة الفترة النصية للعرض في الجداول والتقارير
+		if needs_punches:
+			if slot["absent"]:
+				slot["status"] = "absent"
+				slot["statusLabel"] = "غائب" if slot["absentReason"] != "single_punch" else "غائب — بصمة ناقصة"
+			elif slot["lateMinutes"] > 0:
+				slot["status"] = "late"
+				slot["statusLabel"] = "حاضر — تأخير %d د" % slot["lateMinutes"]
+			elif slot["earlyMinutes"] > 0:
+				slot["status"] = "early"
+				slot["statusLabel"] = "حاضر — انصراف مبكر %d د" % slot["earlyMinutes"]
+			elif work:
+				slot["status"] = "present"
+				slot["statusLabel"] = "حاضر"
+		elif work:
+			slot["status"] = "present"
+			slot["statusLabel"] = "حاضر"
 		slot["confirmRequired"] = confirm_required
 		slot["confirmMode"] = confirm_mode
 		slots.append(slot)
@@ -366,10 +426,15 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 	times = sorted({int(t) % 1440 for t in (punches or [])})
 	rows = []
 	share = 1.0 / len(periods) if periods else 1.0
+	# [إضافة 2026-12-25] إلزام الدخول والخروج من إعداد الموظف وحده
+	punches_required = punches_required_for(employee)
 	for period in periods:
 		mode = period_confirm_mode(employee, period)
-		required = mode != "none"
-		confirm_required = required and employee_confirm_required(employee)
+		# [تعطيل 2026-12-25] الكود الأصلي: الفترة غير مطالبة بالبصمة إذا أُلغي تأكيدها
+		# required = mode != "none"
+		# [تعديل 2026-12-25] كل فترة ملزمة ببصمتي الدخول والخروج إلا «الحضور الإداري»
+		required = punches_required
+		confirm_required = mode != "none" and required and employee_confirm_required(employee)
 		matched = _period_match(times, period["start"], period.get("matchEnd") or period["end"])
 		if not matched and len(periods) == 1 and times:
 			matched = list(times)
@@ -400,7 +465,7 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 			"out": work[-1] if len(work) > 1 else None,
 			"worked": 0, "late": 0, "early": 0,
 			"onTime": on_time, "lateBoundary": late_boundary, "acceptUntil": accept_until,
-			"portion": 0.0, "absent": False,
+			"portion": 0.0, "absent": False, "absentReason": "",
 			"missingEntry": False, "missingExit": False,
 			"confirm": confirm_punch, "confirmLate": confirm_late, "missingConfirm": False,
 		}
@@ -411,6 +476,7 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 			factor += w_in
 			if required and row["in"] > accept_until:
 				row["absent"] = True
+				row["absentReason"] = "late_limit"
 				factor = 0.0
 			if row["out"] is not None:
 				row["worked"] = max(0, row["out"] - row["in"])
@@ -419,11 +485,20 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 				if not row["absent"]:
 					factor += w_out
 			elif required:
+				# [تعديل 2026-12-25] الكود الأصلي: missingExit فقط (بصمة ناقصة)
+				# الجديد: بصمة دخول بلا خروج = غياب الفترة كاملة
 				row["missingExit"] = True
+				row["absent"] = True
+				row["absentReason"] = "single_punch"
+				factor = 0.0
 			else:
 				row["worked"] = max(0, period["end"] - row["in"])
 		elif required:
+			# [تعديل 2026-12-25] الكود الأصلي: missingEntry فقط (بصمة ناقصة)
+			# الجديد: لا بصمة في الفترة = غياب الفترة
 			row["missingEntry"] = True
+			row["absent"] = True
+			row["absentReason"] = "no_punch"
 		# وزن بصمة التأكيد كاملًا داخل نافذتها، وينقص بتناسب التأخر داخل السماح،
 		# ويسقط كاملًا إذا لم تُسجَّل بعد انتهاء سماح نهاية بصمة التأكيد.
 		if confirm_required and row["in"] is not None and not row["absent"]:
@@ -463,6 +538,16 @@ def attach_shift_periods(state, rows, frm=None, to=None):
 		item["shiftName"] = shift.get("name") or ""
 		times = punch_index.get("%s|%s" % (row.get("empId"), row.get("date")), set())
 		item["shiftPeriods"] = period_slots(state, shift, times, emp)
+		# [إضافة 2026-12-25] أيام الإجازة والعطل والتصحيحات ليست غياب فترات:
+		# لا نضع عليها حالة «غائب» في الفترات المعروضة للتقارير والواجهة.
+		row_status = row.get("status")
+		if row.get("source") in ("correction", "followup", "leave") or row_status in (
+				"leave", "holiday", "weekend", "future", "not_tracked"):
+			neutral_label = LEAVE_STATUS_LABELS.get(row_status, "تصحيح" if row.get("source") == "correction" else "")
+			for slot in item["shiftPeriods"]:
+				slot.update({"absent": False, "absentReason": "", "lateMinutes": 0,
+				             "earlyMinutes": 0, "status": "other" if neutral_label else "",
+				             "statusLabel": neutral_label})
 		result.append(item)
 	return result
 
@@ -731,17 +816,31 @@ def compute_day(state, employee, day, punch_records, options=None):
 		return min(1.0, round2(sum(r["portion"] for r in rows)))
 
 
-	if check_out is None:
-		if all_open or (not period_rows and confirm_mode == "none"):
-			# لا بصمة خروج مطلوبة: تُحتسب كل فترة من الدخول حتى نهاية تلك الفترة فقط
-			# (لا تُضاف ساعات الفترات الأخرى التي لا بصمة فيها).
-			worked = sum(r["worked"] for r in period_rows) if period_rows else g["workMinutes"]
-			return {**base, "status": "present", "source": "manual",
-			        "workedMinutes": worked,
-			        "lateMinutes": sum(r["late"] for r in period_rows),
-			        "dayPortion": earned_portion(period_rows),
-			        **confirm_info,
-			        "notes": "لا يتطلب بصمة انصراف — احتُسبت ساعات الفترة الحاضرة فقط"}
+	# ───── [تعطيل 2026-12-25] الكود الأصلي — كان يوقف الحساب عند غياب بصمة الخروج ─────
+	# أي يوم ببصمة واحدة كان يُرجع «بصمة ناقصة» قبل فحص الفترات، فلا يُطبق حكم
+	# الغياب على الفترة. كما كان يعتبر أيام «تأكيد الحضور ملغى» حضورًا إداريًا.
+	# if check_out is None:
+	# 	if all_open or (not period_rows and confirm_mode == "none"):
+	# 		worked = sum(r["worked"] for r in period_rows) if period_rows else g["workMinutes"]
+	# 		return {**base, "status": "present", "source": "manual",
+	# 		        "workedMinutes": worked,
+	# 		        "lateMinutes": sum(r["late"] for r in period_rows),
+	# 		        "dayPortion": earned_portion(period_rows),
+	# 		        **confirm_info,
+	# 		        "notes": "لا يتطلب بصمة انصراف — احتُسبت ساعات الفترة الحاضرة فقط"}
+	# 	return {**base, "status": "missing_punch", "source": "fingerprint", "notes": "لا توجد بصمة انصراف"}
+	# ───── نهاية الكود الأصلي ─────
+	# [تعديل 2026-12-25] الحضور الإداري (الموظف على وضع «بدون تأكيد» صراحة فقط)
+	if all_open or (not period_rows and confirm_mode == "none"):
+		worked = sum(r["worked"] for r in period_rows) if period_rows else g["workMinutes"]
+		return {**base, "status": "present", "source": "manual",
+		        "workedMinutes": worked,
+		        "lateMinutes": sum(r["late"] for r in period_rows),
+		        "dayPortion": earned_portion(period_rows),
+		        **confirm_info,
+		        "notes": "لا يتطلب بصمة انصراف — احتُسبت ساعات الفترة الحاضرة فقط"}
+	# [تعديل 2026-12-25] لا دوام محدد ولا بصمة خروج: يبقى السلوك الاحتياطي القديم
+	if check_out is None and not period_rows:
 		return {**base, "status": "missing_punch", "source": "fingerprint", "notes": "لا توجد بصمة انصراف"}
 
 	if period_rows:
@@ -761,7 +860,9 @@ def compute_day(state, employee, day, punch_records, options=None):
 		late_minutes = early_minutes = 0
 
 	overtime_minutes = 0
-	if num((state.get("payrollSettings") or {}).get("overtimeEnabled"), 1):
+	# [تعديل 2026-12-25] الحساب الآن يصل هنا أحيانًا بلا بصمة خروج (بصمة واحدة)،
+	# فلا يُضاف إضافي بلا بصمة خروج.
+	if num((state.get("payrollSettings") or {}).get("overtimeEnabled"), 1) and check_out is not None:
 		extra = 0
 		if info:
 			if g["overtimeEarly"]:
@@ -773,16 +874,55 @@ def compute_day(state, employee, day, punch_records, options=None):
 		if extra >= g["overtimeMin"]:
 			overtime_minutes = int(round(extra))
 
-	# ── الغياب على مستوى الفترة: بعد نهاية التأخير المسموح به + سماح التأخير ──
+	# [إضافة 2026-12-25] حالة كل فترة محفوظة مع اليوم للعرض في التقارير
+	period_statuses = [{
+		"name": r.get("name") or "",
+		"status": "absent" if r["absent"] else ("late" if r["late"] > 0 else ("early" if r["early"] > 0 else "present")),
+		"absent": bool(r["absent"]), "late": r["late"], "early": r["early"],
+	} for r in period_rows]
+
+	# ───── [تعطيل 2026-12-25] الكود الأصلي للغياب على مستوى الفترة ─────
+	# كان أي غياب في فترة يُرجع اليوم كله «غائبًا» بحصة الغياب فقط دون تمييز
+	# الفترات الحاضرة ولا احتساب نصف يوم حاضر / نصف غائب.
+	# absent_rows = [r for r in period_rows if r["required"] and r["absent"]]
+	# if absent_rows:
+	# 	absent_portion = round2(len(absent_rows) / float(len(period_rows) or 1))
+	# 	return {**base, "status": "absent", "workedMinutes": worked, "lateMinutes": late_minutes,
+	# 	        "earlyMinutes": early_minutes, "overtimeMinutes": overtime_minutes, "paid": False,
+	# 	        "dayPortion": absent_portion, "source": "fingerprint", **confirm_info,
+	# 	        "notes": "غياب الفترة — %s (تجاوز نهاية التأخير المسموح به)" % "، ".join(
+	# 	            r["name"] or "فترة" for r in absent_rows)}
+	# ───── نهاية الكود الأصلي ─────
+	# [تعديل 2026-12-25] أحكام الغياب الجديدة:
+	#   * كل الفترات الملزمة غائبة      = غائب يوم كامل.
+	#   * بعض الفترات غائبة وبعضها حاضر = نصف يوم (حاضر في فترة / غائب في أخرى)،
+	#     مع بقاء تأخير الفترة الحاضرة وانصرافها المبكر.
 	absent_rows = [r for r in period_rows if r["required"] and r["absent"]]
 	if absent_rows:
-		# حصة الغياب = عدد الفترات الغائبة ÷ عدد الفترات، ولا يُضاف إليها تأخير
-		absent_portion = round2(len(absent_rows) / float(len(period_rows) or 1))
-		return {**base, "status": "absent", "workedMinutes": worked, "lateMinutes": late_minutes,
-		        "earlyMinutes": early_minutes, "overtimeMinutes": overtime_minutes, "paid": False,
-		        "dayPortion": absent_portion, "source": "fingerprint", **confirm_info,
-		        "notes": "غياب الفترة — %s (تجاوز نهاية التأخير المسموح به)" % "، ".join(
-		            r["name"] or "فترة" for r in absent_rows)}
+		present_rows = [r for r in period_rows if r["required"] and not r["absent"]]
+		absent_names = "، ".join(r["name"] or "فترة" for r in absent_rows)
+		present_names = "، ".join(r["name"] or "فترة" for r in present_rows)
+		period_note = "غياب: %s" % absent_names
+		if present_rows:
+			period_note += " | حضور: %s" % present_names
+		if late_minutes > 0:
+			period_note += " | تأخير: %d دقيقة" % late_minutes
+		if early_minutes > 0:
+			period_note += " | انصراف مبكر: %d دقيقة" % early_minutes
+		if confirm_note:
+			period_note += " | " + confirm_note
+		if not present_rows:
+			return {**base, "status": "absent", "workedMinutes": 0, "lateMinutes": 0,
+			        "earlyMinutes": 0, "overtimeMinutes": 0, "paid": False,
+			        "dayPortion": 1, "source": "fingerprint", **confirm_info,
+			        "periodStatuses": period_statuses,
+			        "notes": "غياب اليوم — %s" % period_note}
+		return {**base, "status": "half_day", "workedMinutes": worked,
+		        "lateMinutes": late_minutes, "earlyMinutes": early_minutes,
+		        "overtimeMinutes": overtime_minutes, "paid": True,
+		        "dayPortion": earned_portion(present_rows), "source": "fingerprint",
+		        **confirm_info, "periodStatuses": period_statuses,
+		        "notes": "نصف يوم حاضر / نصف غائب — %s" % period_note}
 
 	# الساعات المتوقعة = الفترات التي تتطلب تأكيدًا فقط (الفترات «بدون تأكيد» لا تُطالب بها)
 	expected = sum(r["end"] - r["start"] for r in period_rows if r["required"]) if period_rows else (info["required"] if info else 0)
@@ -795,6 +935,7 @@ def compute_day(state, employee, day, punch_records, options=None):
 	return {**base, "status": status, "workedMinutes": worked, "lateMinutes": late_minutes,
 	        "earlyMinutes": early_minutes, "overtimeMinutes": overtime_minutes,
 	        "dayPortion": portion, "paid": True, "source": "fingerprint", **confirm_info,
+	        "periodStatuses": period_statuses,
 	        "notes": confirm_note}
 
 

@@ -33,6 +33,11 @@ _CHUNK_SIZE = 3 * 1024 * 1024
 _PREFIX = "z1:"
 _CHUNK_SEP = "#"
 
+# [إضافة 2026-12-25] نسخة قواعد الحضور والغياب. عند تغيير قواعد الحساب في engine.py
+# تُرفع هذه القيمة، فيُعاد حساب سجلات الحضور اليومية تلقائيًا مرة واحدة عند أول تحميل
+# للحالة بعد رفع التعديلات، دون الحاجة للضغط على «معالجة الفترة».
+_ATTENDANCE_RULES_VERSION = "2026-12-25"
+
 
 def ensure_table():
 	if frappe.db.table_exists("Tageephr State", cached=False):
@@ -132,8 +137,37 @@ def load_state() -> dict:
 
 		state["settings"]["attendanceStartDate"] = today_iso()
 
+	# [إضافة 2026-12-25] تحديث سجلات الحضور تلقائيًا عند تغيّر نسخة قواعد الحضور
+	_auto_refresh_attendance(state)
+
 	setattr(frappe.local, _CACHE_KEY, state)
 	return state
+
+
+# [إضافة 2026-12-25] إعادة حساب الحضور اليومي تلقائيًا بعد رفع تحديث لقواعد الحضور.
+# يعيد حساب كل الفترة المخزنة في attendanceDaily حتى اليوم مرة واحدة فقط، ثم يحفظ
+# نسخة القواعد في settings.attendanceRulesVersion حتى لا يتكرر الحساب.
+def _auto_refresh_attendance(state):
+	settings = state.setdefault("settings", {})
+	if settings.get("attendanceRulesVersion") == _ATTENDANCE_RULES_VERSION:
+		return False
+	try:
+		dates = [str(row.get("date") or "")[:10] for row in state.get("attendanceDaily") or [] if row.get("date")]
+		if not dates:
+			return False
+		from . import engine
+		from .utils import today_iso
+
+		today = today_iso()
+		frm = min(dates)
+		to = max([today] + dates)
+		engine.process_attendance(state, {"from": frm, "to": to})
+		settings["attendanceRulesVersion"] = _ATTENDANCE_RULES_VERSION
+		save(state)
+		return True
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "TageepHR attendance auto refresh")
+		return False
 
 
 def save(state: dict):

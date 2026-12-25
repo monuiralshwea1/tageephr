@@ -39,6 +39,106 @@
         });
     }
 
+    // [إضافة 2026-12-23] بناء بطاقة التبويبات المسموح بها لمديول واختيار أول تبويب مسموح
+    function openTabsShell(view, module, tabs, paneId, warning) {
+        const allowed = tabs.filter(t => A.can(module, 'view', t.id));
+        if (!allowed.length) {
+            view.innerHTML = `<div class="card"><div class="alert warning">${A.icon('shield')}<div>${h(warning)}</div></div></div>`;
+            return null;
+        }
+        const initialTab = allowed[0].id;
+        view.innerHTML = `<div class="card">
+                ${tabsBar(allowed, initialTab)}
+                <div class="tab-pane" id="${paneId}"></div>
+            </div>`;
+        return { initialTab, pane: document.getElementById(paneId) };
+    }
+
+    // [إضافة 2026-12-23] تبويبات المديولات التي لها صلاحيات مستقلة لكل تبويب
+    const USER_TABS = [{ id: 'list', label: 'المستخدمون' }, { id: 'audit', label: 'سجل التدقيق' }];
+    const SETTINGS_TABS = [
+        { id: 'general', label: 'عام' }, { id: 'security', label: 'الأمان' },
+        { id: 'database', label: 'قاعدة البيانات' }, { id: 'backup', label: 'النسخ والاستعادة' },
+        { id: 'fingerprint', label: 'البصمة' }, { id: 'notifications', label: 'الإشعارات' },
+        { id: 'network', label: 'الشبكة والوصول' }, { id: 'license', label: 'الترخيص' }
+    ];
+    // [تعديل 2026-12-23] تبويبات إدارة الحسابات تُقرأ من الوحدة نفسها بدل تكرارها هنا
+    const PERM_MODULE_TABS = {
+        get accounts() { return A.accountTabs || []; },
+        users: USER_TABS,
+        settings: SETTINGS_TABS
+    };
+    const moduleTabLabel = (module, id) => {
+        const tab = (PERM_MODULE_TABS[module] || []).find(t => t.id === id);
+        return tab ? tab.label : '';
+    };
+    // [إضافة 2026-12-23] استخراج مديول المفتاح المشترك (accounts.vouchers → accounts)
+    const permModuleKey = key => String(key || '').split('.')[0];
+    // [تعديل 2026-12-23] أسماء الوحدات تأتي من الخادم؛ لا نكررها هنا إلا ما ليس في قائمة الخادم
+    const AUDIT_EXTRA_MODULE_LABELS = { system: 'النظام' };
+    const auditModuleLabel = key => (A.state.data.modules || {})[key] || AUDIT_EXTRA_MODULE_LABELS[key] || key;
+    // [إضافة 2026-12-23] ترجمة الإجراءات والمجموعات في سجل التدقيق إلى العربية
+    const AUDIT_ACTION_LABELS = {
+        setup: 'تهيئة النظام', login: 'تسجيل الدخول', login_failed: 'محاولة دخول فاشلة',
+        logout: 'تسجيل الخروج', create: 'إضافة', update: 'تعديل', delete: 'حذف', view: 'عرض',
+        import: 'استيراد', export: 'تصدير', approve: 'اعتماد', reject: 'رفض', cancel: 'إلغاء',
+        post: 'ترحيل', close: 'إقفال', reopen: 'إعادة فتح', accrual: 'استحقاق', adjust: 'تسوية',
+        carry_over: 'ترحيل الأرصدة', late_conversion: 'تحويل التأخير إلى إجازة',
+        backup: 'إنشاء نسخة احتياطية', restore: 'استعادة نسخة احتياطية',
+        download_backup: 'تنزيل نسخة احتياطية', update_encryption: 'تحديث تشفير النسخ',
+        change_password: 'تغيير كلمة المرور', reset_password: 'إعادة تعيين كلمة المرور',
+        process_attendance: 'معالجة الحضور', pull: 'سحب البصمات', punch: 'تسجيل بصمة',
+        progress: 'تحديث الإنجاز', pay: 'صرف', generate: 'إنشاء', eos: 'تسوية نهاية الخدمة',
+        employee_transfer: 'نقل موظف', employee_promotion: 'ترقية موظف',
+        biometric_register: 'تسجيل بصمة الجوال', biometric_reset: 'إعادة ضبط بصمة الجوال',
+        link_fingerprint: 'ربط بصمة', unlink_fingerprint: 'فصل بصمة',
+        activate: 'تفعيل', deactivate: 'إيقاف', submit: 'إرسال', archive: 'أرشفة',
+        accept: 'قبول', review: 'مراجعة', reply: 'رد', reset: 'إعادة تعيين',
+        sync: 'مزامنة', download: 'تنزيل', upload: 'رفع'
+    };
+    const AUDIT_COLLECTION_LABELS = {
+        attendanceDaily: 'الحضور اليومي',
+        attendanceRecords: 'بصمات الحضور', attendanceCorrections: 'معالجات البصمات',
+        fingerprintDevices: 'أجهزة البصمة', fingerprintCommands: 'أوامر أجهزة البصمة',
+        selfCredentials: 'بصمات الجوال', leaveRequests: 'طلبات الإجازات',
+        leaveBalances: 'أرصدة الإجازات', leaveTypes: 'أنواع الإجازات', leaveLedger: 'حركات الإجازات',
+        leavePolicy: 'سياسات الإجازات', lateConversions: 'تحويلات التأخير إلى إجازة',
+        payrollPeriods: 'فترات الرواتب', payrollSettings: 'إعدادات الرواتب',
+        payslips: 'كشوف الرواتب', eosSettlements: 'تسويات نهاية الخدمة',
+        journalEntries: 'القيود المحاسبية', salaryPayments: 'صرف الرواتب',
+        dailyWorks: 'الأعمال اليومية', selfRequests: 'طلبات الموظفين', tasks: 'المهام',
+        taskAssignments: 'تكاليف المهام', taskTypes: 'أنواع المهام', taskComments: 'تعقيبات المهام',
+        accounts: 'الحسابات', currencies: 'العملات',
+        archiveCategories: 'تصنيفات الأرشيف', reportTemplates: 'قوالب التقارير',
+        employeeTransfers: 'نقل الموظفين', employeePromotions: 'ترقيات الموظفين',
+        contracts: 'العقود', employeeDocuments: 'مستندات الموظفين', allowanceTypes: 'أنواع البدلات',
+        deductionTypes: 'أنواع الخصومات', employeeAllowances: 'بدلات الموظفين',
+        employeeDeductions: 'خصومات الموظفين', incentives: 'الحوافز', advances: 'السلف',
+        advancePayments: 'دفعات السلف', loans: 'القروض', loanPayments: 'دفعات القروض',
+        insuranceRecords: 'سجلات التأمينات', absences: 'الغيابات', dailyFollowUps: 'المتابعات اليومية',
+        dailyExtras: 'الأعمال الإضافية', dailyAdvances: 'السلف اليومية',
+        archivedReports: 'التقارير المؤرشفة', sentReports: 'التقارير المرسلة',
+        approvalRequests: 'طلبات الاعتماد', branches: 'الفروع', departments: 'الأقسام',
+        jobGrades: 'الرتب الوظيفية', workShifts: 'أوقات الدوام', holidays: 'العطلات الرسمية',
+        documentTypes: 'أنواع المستندات'
+    };
+    // [تعديل 2026-12-23] التسميات المشتركة مع التبويبات والوحدات تُقرأ من مصدرها بدل تكرارها
+    const AUDIT_SHARED_COLLECTION_LABELS = {
+        users: () => moduleTabLabel('users', 'list'),
+        auditLog: () => moduleTabLabel('users', 'audit'),
+        vouchers: () => moduleTabLabel('accounts', 'vouchers'),
+        parties: () => moduleTabLabel('accounts', 'parties'),
+        employees: () => auditModuleLabel('employees'),
+        settings: () => auditModuleLabel('settings'),
+        notifications: () => auditModuleLabel('notifications'),
+        archiveItems: () => auditModuleLabel('archive')
+    };
+    const auditCollectionLabel = key => {
+        if (!key) return '—';
+        const resolver = AUDIT_SHARED_COLLECTION_LABELS[key];
+        return (resolver && resolver()) || AUDIT_COLLECTION_LABELS[key] || key;
+    };
+
     // ═══════════════════════════════════════════════════════════
     // الرواتب
     // ═══════════════════════════════════════════════════════════
@@ -1155,11 +1255,16 @@
     // ═══════════════════════════════════════════════════════════
     A.registerModule('users', {
         render: async view => {
-            view.innerHTML = `<div class="card">
-                ${tabsBar([{ id: 'list', label: 'المستخدمون' }, { id: 'audit', label: 'سجل التدقيق' }], 'list')}
-                <div class="tab-pane" id="userPane"></div>
-            </div>`;
-            const pane = document.getElementById('userPane');
+            // [تعطيل 2026-12-23] عرض التبويبين دون فحص صلاحية التبويب
+            // view.innerHTML = `<div class="card">
+            //     ${tabsBar([{ id: 'list', label: 'المستخدمون' }, { id: 'audit', label: 'سجل التدقيق' }], 'list')}
+            //     <div class="tab-pane" id="userPane"></div>
+            // </div>`;
+            // [تعديل 2026-12-23] عرض تبويبات المستخدمين المسموح بها فقط عبر دالة مشتركة
+            const shell = openTabsShell(view, 'users', USER_TABS, 'userPane',
+                'لا تملك صلاحية عرض أي تبويب في المستخدمين والصلاحيات. تواصل مع مدير النظام لمنحك الصلاحية.');
+            if (!shell) return;
+            const { initialTab, pane } = shell;
             const roles = A.state.data.roles || {};
 
             const renderUsers = async () => {
@@ -1168,7 +1273,7 @@
                 pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0">
                         <span class="small muted">الأدوار تحدد الصلاحيات افتراضيًا، ويمكن تخصيص كل وحدة</span>
                         <span class="grow"></span>
-                        ${A.can('users', 'add') ? `<button class="btn" id="userSelfBulk">${A.icon('user')} حسابات الخدمة الذاتية</button><button class="btn btn-primary" id="userAdd">${A.icon('plus')} مستخدم جديد</button>` : ''}
+                        ${A.can('users', 'add', 'list') ? `<button class="btn" id="userSelfBulk">${A.icon('user')} حسابات الخدمة الذاتية</button><button class="btn btn-primary" id="userAdd">${A.icon('plus')} مستخدم جديد</button>` : ''}
                     </div>
                     ${A.table({
                         columns: [
@@ -1176,13 +1281,15 @@
                             { key: 'role', label: 'الدور', render: u => A.badge('info', (roles[u.role] || {}).label || u.role) },
                             { key: 'branchId', label: 'الفرع', render: u => u.branchId ? h(A.branchName(u.branchId)) : 'كل الفروع' },
                             { key: 'employeeId', label: 'الموظف المرتبط', render: u => u.employeeId ? h(A.employeeName(u.employeeId)) : '—' },
+                            // [إضافة 2026-12-23] عمود تاريخ إنشاء المستخدم
+                            { key: 'createdAt', label: 'تاريخ الإنشاء', render: u => u.createdAt ? A.date(u.createdAt) : '—' },
                             { key: 'lastLoginAt', label: 'آخر دخول', render: u => u.lastLoginAt ? A.dateTime(u.lastLoginAt) : '—' },
                             { key: 'disabled', label: 'الحالة', render: u => A.badge(u.disabled ? 'rejected' : 'active', u.disabled ? 'موقوف' : 'نشط') }
                         ],
                         rows,
                         actions: u => [
-                            ...(A.can('users', 'edit') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }, { title: 'إعادة تعيين كلمة المرور', icon: 'key', action: 'reset' }] : []),
-                            ...(A.can('users', 'delete') && u.id !== (A.state.user || {}).id ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
+                            ...(A.can('users', 'edit', 'list') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }, { title: 'إعادة تعيين كلمة المرور', icon: 'key', action: 'reset' }] : []),
+                            ...(A.can('users', 'delete', 'list') && u.id !== (A.state.user || {}).id ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
                         empty: 'لا يوجد مستخدمون'
                     })}`;
@@ -1236,11 +1343,89 @@
             const userForm = (user, onDone) => {
                 const modules = A.state.data.modules || {};
                 const roleOptions = Object.keys(roles).map(key => ({ value: key, label: roles[key].label }));
-                const permFields = Object.keys(modules).filter(m => m !== 'dashboard').map(m => ({
-                    key: 'perm_' + m, label: modules[m], type: 'select',
-                    options: ['none', 'view', 'add', 'edit', 'delete', 'all'].map(level => ({ value: level, label: { none: 'بدون', view: 'عرض', add: 'إضافة', edit: 'تعديل', delete: 'حذف', all: 'كل الصلاحيات' }[level] })),
-                    default: (user && user.permissions && user.permissions[m]) || 'none'
-                }));
+                // [تعطيل 2026-12-22] الكود الأصلي — قائمة اختيار واحدة (مستوى واحد) لكل مديول
+                // const permFields = Object.keys(modules).filter(m => m !== 'dashboard').map(m => ({
+                //     key: 'perm_' + m, label: modules[m], type: 'select',
+                //     options: ['none', 'view', 'add', 'edit', 'delete', 'all'].map(level => ({ value: level, label: { none: 'بدون', view: 'عرض', add: 'إضافة', edit: 'تعديل', delete: 'حذف', all: 'كل الصلاحيات' }[level] })),
+                //     default: (user && user.permissions && user.permissions[m]) || 'none'
+                // }));
+                // [إضافة 2026-12-22] مصفوفة صلاحيات بمربعات اختيار:
+                // مربع أمام كل نوع صلاحية (عرض/إضافة/تعديل/حذف/كل الصلاحيات) لكل مديول ولكل تبويب من تبويبات إدارة الحسابات،
+                // مع مربع خاص «الاطلاع على التفاصيل» في تبويب السندات والقيود.
+                const PERM_ACTIONS = [
+                    { key: 'view', label: 'عرض' },
+                    { key: 'add', label: 'إضافة' },
+                    { key: 'edit', label: 'تعديل' },
+                    { key: 'delete', label: 'حذف' },
+                    { key: 'all', label: 'كل الصلاحيات' }
+                ];
+                const PERM_DETAILS_ACTION = { key: 'details', label: 'الاطلاع على التفاصيل' };
+                const PERM_LEVELS = { view: 1, add: 2, edit: 3, delete: 4, all: 5 };
+                const PERM_ENTRY_KEYS = [...PERM_ACTIONS.map(a => a.key), PERM_DETAILS_ACTION.key];
+                const emptyPermEntry = () => Object.fromEntries(PERM_ENTRY_KEYS.map(key => [key, false]));
+                // [تعطيل 2026-12-23] التبويبات كانت محددة لإدارة الحسابات فقط
+                // const ACCOUNTS_TABS = [
+                //     { id: 'overview', label: 'نظرة عامة' },
+                //     { id: 'chart', label: 'شجرة الحسابات' },
+                //     { id: 'parties', label: 'العملاء والموردون' },
+                //     { id: 'vouchers', label: 'السندات والقيود' },
+                //     { id: 'opening', label: 'القيود الافتتاحية' },
+                //     { id: 'statement', label: 'كشف حساب' },
+                //     { id: 'reports', label: 'التقارير المالية' },
+                //     { id: 'currencies', label: 'العملات وأسعار الصرف' },
+                //     { id: 'yearEnd', label: 'الإقفال السنوي' },
+                //     { id: 'integration', label: 'الربط المحاسبي' }
+                // ];
+                // const moduleKeys = Object.keys(modules).filter(m => m !== 'dashboard');
+                // [إضافة 2026-12-23] تبويبات إدارة الحسابات والمستخدمين والإعدادات تأتي من PERM_MODULE_TABS
+                // ويُستبعد مديول «audit» المنفصل لأن سجل التدقيق صار تبويبًا داخل «المستخدمون والصلاحيات»
+                const moduleKeys = Object.keys(modules).filter(m => m !== 'dashboard' && m !== 'audit');
+                const permRowHtml = (key, label, showDetails, isSub) => {
+                    const actions = showDetails ? [...PERM_ACTIONS, PERM_DETAILS_ACTION] : PERM_ACTIONS;
+                    return `
+                    <div class="perm-row ${isSub ? 'perm-sub' : ''}" data-perm-row="${h(key)}">
+                        <div class="perm-name">${isSub ? '<span class="perm-sub-mark">↳</span>' : ''}${h(label)}</div>
+                        <div class="perm-boxes">
+                            ${actions.map(a => `<label class="perm-box${a.key === 'details' ? ' perm-box-details' : ''}"><input type="checkbox" data-perm-key="${h(key)}" data-perm-action="${a.key}"> ${a.label}</label>`).join('')}
+                        </div>
+                    </div>`;
+                };
+                const permMatrixHtml = `
+                    <div class="perm-matrix" id="permMatrix">
+                        <div class="perm-toolbar">
+                            <button type="button" class="btn btn-sm" id="permSelectAll">${A.icon('check')} تحديد كل الصلاحيات</button>
+                            <button type="button" class="btn btn-sm" id="permClearAll">${A.icon('x')} مسح كل الصلاحيات</button>
+                            <button type="button" class="btn btn-sm" id="permApplyRole">${A.icon('refresh')} تطبيق صلاحيات الدور</button>
+                            <span class="small muted" id="permCount"></span>
+                        </div>
+                        <div class="perm-hint small muted">فعّل مربعًا أو أكثر لكل مديول أو تبويب. صلاحيات تبويبات إدارة الحسابات والمستخدمين والإعدادات تتجاوز صلاحية المديول العامة. «الاطلاع على التفاصيل» تسمح بفتح تقرير السند التفصيلي وطباعته. إذا لم تحدد أي صلاحية لتبويبات مديول ما تُطبق صلاحية المديول العامة.</div>
+                        ${moduleKeys.map(m => permRowHtml(m, modules[m], false, false)
+                            + (PERM_MODULE_TABS[m] || []).map(t => permRowHtml(m + '.' + t.id, t.label, m === 'accounts' && t.id === 'vouchers', true)).join('')).join('')}
+                    </div>`;
+                // [تعديل 2026-12-23] تحويل قيمة الصلاحية (نص مستوى قديم أو كائن) إلى حالة مربعات اختيار
+                const normalizePermEntry = entry => {
+                    const state = emptyPermEntry();
+                    if (entry === undefined || entry === null) return state;
+                    if (typeof entry === 'string') {
+                        const lv = PERM_LEVELS[entry] || 0;
+                        PERM_ACTIONS.forEach(a => { state[a.key] = lv >= PERM_LEVELS[a.key]; });
+                        state.details = lv >= PERM_LEVELS.view;
+                        return state;
+                    }
+                    PERM_ACTIONS.forEach(a => { state[a.key] = !!entry[a.key]; });
+                    state.details = Object.prototype.hasOwnProperty.call(entry, 'details') ? !!entry.details : !!entry.view;
+                    return state;
+                };
+                // [إضافة] صلاحيات الدور الافتراضية لتعبئة المصفوفة
+                const rolePresetPerms = role => {
+                    const preset = (roles[role] || {}).modules;
+                    if (preset === 'all') {
+                        const out = {};
+                        moduleKeys.forEach(m => { out[m] = 'all'; });
+                        return out;
+                    }
+                    return preset && typeof preset === 'object' ? preset : {};
+                };
                 A.formModal({
                     title: user ? `تعديل المستخدم ${user.name}` : 'مستخدم جديد',
                     size: 'lg',
@@ -1254,13 +1439,53 @@
                         { key: 'employeeId', label: 'الموظف المرتبط (للخدمة الذاتية)', type: 'select', options: A.options.employees(), placeholder: '—' },
                         { key: 'disabled', label: 'إيقاف الحساب', type: 'checkbox' },
                         { type: 'section', label: 'صلاحيات مخصصة (تتجاوز الدور)', icon: 'shield' },
-                        ...permFields
+                        // [تعطيل 2026-12-22] ...permFields
+                        // [إضافة 2026-12-22] مصفوفة مربعات الاختيار بدل القوائم المنسدلة
+                        { type: 'html', full: true, html: permMatrixHtml }
                     ],
                     values: { role: 'hr_officer', ...(user || {}), permissions: undefined },
                     submitLabel: user ? 'حفظ' : 'إنشاء المستخدم',
-                    onSubmit: async data => {
+                    onSubmit: async (data, ctx) => {
+                        // [تعطيل 2026-12-22] جمع الصلاحيات من قوائم الاختيار القديمة
+                        // const permissions = {};
+                        // for (const key of Object.keys(data)) if (key.startsWith('perm_')) permissions[key.slice(5)] = data[key];
+                        // [إضافة 2026-12-22] جمع الصلاحيات من مربعات الاختيار في مصفوفة الصلاحيات
                         const permissions = {};
-                        for (const key of Object.keys(data)) if (key.startsWith('perm_')) permissions[key.slice(5)] = data[key];
+                        if (ctx && ctx.form) {
+                            ctx.form.querySelectorAll('[data-perm-row]').forEach(row => {
+                                const key = row.dataset.permRow;
+                                const entry = emptyPermEntry();
+                                let hasDetails = false;
+                                row.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+                                    const action = cb.dataset.permAction;
+                                    if (action === 'details') hasDetails = true;
+                                    entry[action] = cb.checked;
+                                });
+                                if (!hasDetails) delete entry.details;
+                                const any = PERM_ACTIONS.some(a => entry[a.key]) || !!entry.details;
+                                // [إضافة 2026-12-23] لا تُحفظ صلاحيات التبويبات الفارغة حتى تعمل صلاحية المديول العامة كاحتياط
+                                if (key.includes('.')) {
+                                    if (any) permissions[key] = entry;
+                                } else {
+                                    permissions[key] = any ? entry : 'none';
+                                }
+                            });
+                            // [إضافة 2026-12-22] إذا حُددت صلاحية لأي تبويب من تبويبات إدارة الحسابات
+                            // يُفعّل «عرض» للمديول تلقائيًا حتى يظهر المديول في القائمة الجانبية
+                            Object.keys(permissions).forEach(key => {
+                                if (!key.includes('.')) return;
+                                const sub = permissions[key];
+                                const anySub = typeof sub === 'object' && Object.keys(sub).some(k => sub[k]);
+                                if (!anySub) return;
+                                const parent = permModuleKey(key);
+                                const parentEntry = permissions[parent];
+                                if (parentEntry === 'none' || parentEntry === undefined) {
+                                    permissions[parent] = { view: true, add: false, edit: false, delete: false, all: false };
+                                } else if (typeof parentEntry === 'object' && !parentEntry.view) {
+                                    parentEntry.view = true;
+                                }
+                            });
+                        }
                         const payload = {
                             name: data.name, username: data.username, role: data.role,
                             branchId: data.branchId, employeeId: data.employeeId, disabled: data.disabled,
@@ -1272,36 +1497,202 @@
                         A.closeModal(); A.toast('تم حفظ المستخدم'); await A.refresh({ rerender: false }); if (onDone) onDone();
                     },
                     onOpen: (root, close, form) => {
-                        if (user && user.permissions) {
-                            for (const [m, level] of Object.entries(user.permissions)) {
-                                const el = form.querySelector(`[name="perm_${m}"]`);
-                                if (el) el.value = level;
+                        // [تعطيل 2026-12-22] تعبئة القوائم المنسدلة القديمة من صلاحيات المستخدم
+                        // if (user && user.permissions) {
+                        //     for (const [m, level] of Object.entries(user.permissions)) {
+                        //         const el = form.querySelector(`[name="perm_${m}"]`);
+                        //         if (el) el.value = level;
+                        //     }
+                        // }
+                        // [إضافة 2026-12-22] تعبئة مربعات الاختيار وتشغيل سلوك «كل الصلاحيات» والتحديد الجماعي
+                        const matrix = form.querySelector('#permMatrix');
+                        if (!matrix) return;
+                        const countLabel = form.querySelector('#permCount');
+                        const matrixRows = () => Array.from(matrix.querySelectorAll('[data-perm-row]'));
+                        const rowBoxes = row => Array.from(row.querySelectorAll('input[type="checkbox"]'));
+                        const rowKeyBox = (row, action) => row.querySelector(`input[data-perm-action="${action}"]`);
+                        const updateCount = () => {
+                            if (!countLabel) return;
+                            const checked = matrix.querySelectorAll('input[type="checkbox"]:checked').length;
+                            const total = matrix.querySelectorAll('input[type="checkbox"]').length;
+                            countLabel.textContent = `${checked} مربع محدد من ${total}`;
+                        };
+                        const syncRow = row => {
+                            const allBox = rowKeyBox(row, 'all');
+                            if (!allBox) return;
+                            const boxes = rowBoxes(row).filter(cb => cb.dataset.permAction !== 'all');
+                            allBox.checked = boxes.length > 0 && boxes.every(cb => cb.checked);
+                        };
+                        const applyEntry = (row, entry) => {
+                            const state = normalizePermEntry(entry);
+                            rowBoxes(row).forEach(cb => {
+                                const action = cb.dataset.permAction;
+                                cb.checked = action === 'details' ? !!state.details : !!state[action];
+                            });
+                        };
+                        const childRowsOf = row => {
+                            const rowKey = row.dataset.permRow || '';
+                            if (!rowKey || rowKey.includes('.')) return [];
+                            return matrixRows().filter(r => r.dataset.permRow.startsWith(rowKey + '.'));
+                        };
+                        const setRowBoxes = (row, checked, includeAll = false) => rowBoxes(row).forEach(box => {
+                            if (includeAll || box.dataset.permAction !== 'all') box.checked = checked;
+                        });
+                        const applyPerms = perms => {
+                            const source = perms || {};
+                            const sourceKeys = Object.keys(source);
+                            const rows = matrixRows();
+                            rows.forEach(row => {
+                                const key = row.dataset.permRow;
+                                let entry = source[key];
+                                if (entry === undefined && key.includes('.')) {
+                                    // [تعديل 2026-12-23] مطابقة الخادم: عند وجود صلاحيات تبويبات مخزنة للمديول
+                                    // يكون التبويب غير المخزن ممنوعًا، ولا يرث صلاحية المديول إلا في الوضع القديم
+                                    const moduleKey = permModuleKey(key);
+                                    const hasScoped = sourceKeys.some(k => k.startsWith(moduleKey + '.'));
+                                    if (!hasScoped) entry = source[moduleKey];
+                                }
+                                applyEntry(row, entry);
+                            });
+                            rows.forEach(syncRow);
+                            updateCount();
+                        };
+                        matrix.addEventListener('change', e => {
+                            const cb = e.target.closest('input[type="checkbox"]');
+                            if (!cb) return;
+                            const row = cb.closest('[data-perm-row]');
+                            const action = cb.dataset.permAction;
+                            const key = cb.dataset.permKey || row.dataset.permRow || '';
+                            // [إضافة 2026-12-23] تحديث مربعات التبويبات التابعة للمديول عند تحديد/إلغاء «كل الصلاحيات» أو «عرض»
+                            if (action === 'all') {
+                                setRowBoxes(row, cb.checked);
+                                childRowsOf(row).forEach(sub => { setRowBoxes(sub, cb.checked); syncRow(sub); });
+                            } else if (action === 'view' && !cb.checked) {
+                                setRowBoxes(row, false);
+                                childRowsOf(row).forEach(sub => { setRowBoxes(sub, false, true); syncRow(sub); });
+                            } else if (cb.checked) {
+                                const viewBox = rowKeyBox(row, 'view');
+                                if (viewBox && action !== 'view') viewBox.checked = true;
                             }
-                        }
+                            // [إضافة 2026-12-22] عند تحديد صلاحية لتبويب من تبويبات إدارة الحسابات
+                            // يُحدد مربع «عرض» للمديول الأم تلقائيًا
+                            if (cb.checked && key.includes('.')) {
+                                const parentRow = matrix.querySelector(`[data-perm-row="${permModuleKey(key)}"]`);
+                                if (parentRow) {
+                                    const parentView = rowKeyBox(parentRow, 'view');
+                                    if (parentView && !parentView.checked) parentView.checked = true;
+                                    syncRow(parentRow);
+                                }
+                            }
+                            syncRow(row);
+                            updateCount();
+                        });
+                        const setAllBoxes = checked => {
+                            matrix.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = checked; });
+                            if (checked) matrixRows().forEach(syncRow);
+                            updateCount();
+                        };
+                        const selectAllBtn = form.querySelector('#permSelectAll');
+                        if (selectAllBtn) selectAllBtn.onclick = () => setAllBoxes(true);
+                        const clearAllBtn = form.querySelector('#permClearAll');
+                        if (clearAllBtn) clearAllBtn.onclick = () => setAllBoxes(false);
+                        const roleSelect = form.querySelector('[name="role"]');
+                        const applyRoleBtn = form.querySelector('#permApplyRole');
+                        if (applyRoleBtn) applyRoleBtn.onclick = () => {
+                            applyPerms(rolePresetPerms(roleSelect ? roleSelect.value : 'hr_officer'));
+                            A.toast('تم تطبيق صلاحيات الدور');
+                        };
+                        if (roleSelect) roleSelect.addEventListener('change', () => {
+                            applyPerms(rolePresetPerms(roleSelect.value));
+                        });
+                        // عند التعديل نعرض الصلاحيات الفعلية للمستخدم، وعند الإنشاء نعرض صلاحيات الدور المختار
+                        if (user && user.permissions) applyPerms(user.permissions);
+                        else applyPerms(rolePresetPerms(roleSelect ? roleSelect.value : 'hr_officer'));
                     }
                 });
             };
 
+            // [تعطيل 2026-12-23] سجل التدقيق بدون فلاتر ودون ترجمة الأعمدة
+            // const renderAudit = async () => {
+            //     const result = await A.get('/audit?limit=500');
+            //     const rows = result.data || [];
+            //     pane.innerHTML = `...`;
+            //     document.getElementById('auditRefresh').onclick = renderAudit;
+            // };
+            // [إضافة 2026-12-23] سجل التدقيق: فلتر المستخدم (الكل افتراضيًا) وفترة من/إلى (اليوم افتراضيًا)
+            // وترجمة الإجراء والوحدة والمجموعة إلى العربية
             const renderAudit = async () => {
-                const result = await A.get('/audit?limit=500');
-                const rows = result.data || [];
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">كل عمليات الإضافة والتعديل والحذف والدخول مسجلة بالمستخدم والوقت وعنوان IP</span><span class="grow"></span><button class="btn" id="auditRefresh">${A.icon('refresh')} تحديث</button></div>`
-                    + A.table({
-                        columns: [
-                            { key: 'at', label: 'الوقت', render: a => A.dateTime(a.at) },
-                            { key: 'userName', label: 'المستخدم' },
-                            { key: 'action', label: 'الإجراء', render: a => A.badge('info', a.action) },
-                            { key: 'module', label: 'الوحدة' },
-                            { key: 'collection', label: 'المجموعة' },
-                            { key: 'details', label: 'التفاصيل', render: a => h(a.details || '') },
-                            { key: 'ip', label: 'IP', render: a => `<span dir="ltr">${h(a.ip || '')}</span>` }
-                        ], rows, empty: 'لا توجد عمليات مسجلة'
-                    });
-                document.getElementById('auditRefresh').onclick = renderAudit;
+                const today = A.today();
+                const filter = { userId: '', from: today, to: today };
+                const users = A.state.data.users || [];
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 12px;border:0">
+                        <span class="small muted">كل عمليات الإضافة والتعديل والحذف والدخول مسجلة بالمستخدم والوقت وعنوان IP</span>
+                        <span class="grow"></span>
+                        <button class="btn" id="auditToday">${A.icon('calendar')} اليوم</button>
+                        <button class="btn" id="auditRefresh">${A.icon('refresh')} تحديث</button>
+                    </div>
+                    <div class="toolbar" style="padding:0 0 12px;border:0">
+                        <div class="field" style="margin:0;min-width:170px"><label>المستخدم</label>
+                            <select id="auditUser"><option value="">كل المستخدمين</option>
+                                ${users.map(u => `<option value="${h(u.id)}">${h(u.name || u.username || '')}</option>`).join('')}
+                            </select></div>
+                        <div class="field" style="margin:0"><label>من تاريخ</label><input type="date" id="auditFrom" value="${h(filter.from)}"></div>
+                        <div class="field" style="margin:0"><label>إلى تاريخ</label><input type="date" id="auditTo" value="${h(filter.to)}"></div>
+                    </div>
+                    <div id="auditRows">${A.loading()}</div>`;
+                const paintRows = async () => {
+                    const box = document.getElementById('auditRows');
+                    if (!box) return;
+                    box.innerHTML = A.loading();
+                    const params = new URLSearchParams({ limit: '500' });
+                    if (filter.userId) params.set('userId', filter.userId);
+                    if (filter.from) params.set('from', filter.from);
+                    if (filter.to) params.set('to', filter.to);
+                    try {
+                        const result = await A.get('/audit?' + params.toString());
+                        const rows = result.data || [];
+                        box.innerHTML = A.table({
+                            columns: [
+                                { key: 'at', label: 'الوقت', render: a => A.dateTime(a.at) },
+                                { key: 'userName', label: 'المستخدم' },
+                                { key: 'action', label: 'الإجراء', render: a => A.badge('info', AUDIT_ACTION_LABELS[a.action] || a.action || '—') },
+                                { key: 'module', label: 'الوحدة', render: a => h(a.module ? auditModuleLabel(a.module) : '—') },
+                                { key: 'collection', label: 'المجموعة', render: a => h(auditCollectionLabel(a.collection)) },
+                                { key: 'details', label: 'التفاصيل', render: a => h(a.details || '') },
+                                { key: 'ip', label: 'IP', render: a => `<span dir="ltr">${h(a.ip || '')}</span>` }
+                            ], rows, empty: 'لا توجد عمليات مسجلة في هذه الفترة'
+                        });
+                    } catch (err) {
+                        box.innerHTML = `<div class="alert danger">${A.icon('alert')}<div>${h(err.message)}</div></div>`;
+                    }
+                };
+                const userSel = document.getElementById('auditUser');
+                const fromInp = document.getElementById('auditFrom');
+                const toInp = document.getElementById('auditTo');
+                if (userSel) userSel.onchange = () => { filter.userId = userSel.value; paintRows(); };
+                if (fromInp) fromInp.onchange = () => { filter.from = fromInp.value; paintRows(); };
+                if (toInp) toInp.onchange = () => { filter.to = toInp.value; paintRows(); };
+                const todayBtn = document.getElementById('auditToday');
+                if (todayBtn) todayBtn.onclick = () => {
+                    filter.from = A.today(); filter.to = filter.from;
+                    if (fromInp) fromInp.value = filter.from;
+                    if (toInp) toInp.value = filter.to;
+                    paintRows();
+                };
+                const refreshBtn = document.getElementById('auditRefresh');
+                if (refreshBtn) refreshBtn.onclick = paintRows;
+                paintRows();
             };
 
-            bindTabs(view, 'list', id => { if (id === 'list') renderUsers(); else renderAudit(); });
-            renderUsers();
+            // [تعطيل 2026-12-23] bindTabs(view, 'list', id => { if (id === 'list') renderUsers(); else renderAudit(); });
+            // [إضافة 2026-12-23] ربط التبويبات المسموح بها فقط
+            bindTabs(view, initialTab, id => {
+                if (!A.can('users', 'view', id)) return;
+                if (id === 'list') renderUsers();
+                else renderAudit();
+            });
+            if (initialTab === 'list') renderUsers();
+            else renderAudit();
         }
     });
 
@@ -1310,13 +1701,19 @@
     // ═══════════════════════════════════════════════════════════
     A.registerModule('settings', {
         render: async view => {
-            view.innerHTML = `<div class="card">
-                ${tabsBar([{ id: 'general', label: 'عام' }, { id: 'security', label: 'الأمان' }, { id: 'database', label: 'قاعدة البيانات' }, { id: 'backup', label: 'النسخ والاستعادة' }, { id: 'fingerprint', label: 'البصمة' }, { id: 'notifications', label: 'الإشعارات' }, { id: 'network', label: 'الشبكة والوصول' }, { id: 'license', label: 'الترخيص' }], 'general')}
-                <div class="tab-pane" id="settingsPane"></div>
-            </div>`;
-            const pane = document.getElementById('settingsPane');
+            // [تعطيل 2026-12-23] عرض كل تبويبات الإعدادات دون فحص صلاحية التبويب
+            // view.innerHTML = `<div class="card">
+            //     ${tabsBar([{ id: 'general', label: 'عام' }, ...], 'general')}
+            //     <div class="tab-pane" id="settingsPane"></div>
+            // </div>`;
+            // [تعديل 2026-12-23] عرض تبويبات الإعدادات المسموح بها فقط عبر دالة مشتركة
+            const shell = openTabsShell(view, 'settings', SETTINGS_TABS, 'settingsPane',
+                'لا تملك صلاحية عرض أي تبويب في الإعدادات. تواصل مع مدير النظام لمنحك الصلاحية.');
+            if (!shell) return;
+            const { initialTab, pane } = shell;
 
             const renderGeneral = () => {
+                const canEdit = A.can('settings', 'edit', 'general');
                 const s = A.state.data.settings || {};
                 const LEGACY_SIDEBARS = ['#0b1526', '#3f51b5', '#283593'];
                 const SIDEBAR_DEFAULT = '#0070CC';
@@ -1370,7 +1767,7 @@
                     <div class="field"><label>نسبة الضريبة الثابتة %</label><input type="number" step="0.01" id="s_taxRate" value="${s.taxRate || 0}"></div>
                     <div class="field"><label>الإعفاء الضريبي</label><input type="number" step="0.01" id="s_taxExemptLimit" value="${s.taxExemptLimit || 0}"></div>
                     <div class="field full"><label>ملاحظة أسفل كشوف الرواتب</label><textarea id="s_payslipFooterNote" rows="2">${h(s.payslipFooterNote || '')}</textarea></div>
-                    <div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ الإعدادات العامة</button></div>
+                    ${canEdit ? `<div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ الإعدادات العامة</button></div>` : '<div class="full small muted">وضع العرض فقط — لا تملك صلاحية تعديل الإعدادات العامة.</div>'}
                 </form>`;
                 const generalForm = document.getElementById('generalForm');
                 A.bindImageField(generalForm, 'logo', { maxWidth: 480 });
@@ -1385,6 +1782,7 @@
                 });
                 generalForm.onsubmit = async e => {
                     e.preventDefault();
+                    if (!canEdit) return A.toast('لا تملك صلاحية تعديل الإعدادات العامة', 'error');
                     const val = id => document.getElementById(id).value;
                     const weeklyOffDays = Array.from(document.querySelectorAll('input[name="weeklyOff"]:checked')).map(el => el.value);
                     const settings = {
@@ -1413,6 +1811,7 @@
             };
 
             const renderSecurity = async () => {
+                const canEdit = A.can('settings', 'edit', 'security');
                 pane.innerHTML = `<div class="grid grid-2">
                     <div class="card card-pad">
                         <h4>${A.icon('lock')} حماية الحساب</h4>
@@ -1428,12 +1827,13 @@
                         <div class="stat-line"><span>تشفير التخزين</span><strong>${(A.state.data.db || {}).encryptAtRest ? 'مفعّل' : 'معطّل'}</strong></div>
                         <div class="stat-line"><span>نوع قاعدة البيانات</span><strong>${h((A.state.data.db || {}).type)}</strong></div>
                         <div class="stat-line"><span>آخر حفظ</span><strong>${(A.state.data.db || {}).lastSavedAt ? A.dateTime(A.state.data.db.lastSavedAt) : '—'}</strong></div>
-                        <label class="switch mt"><input type="checkbox" id="encToggle" ${(A.state.data.db || {}).encryptAtRest ? 'checked' : ''}> تشفير التخزين at-rest</label>
+                        <label class="switch mt"><input type="checkbox" id="encToggle" ${(A.state.data.db || {}).encryptAtRest ? 'checked' : ''} ${canEdit ? '' : 'disabled'}> تشفير التخزين at-rest</label>
                         <div class="alert mt">${A.icon('alert')}<div>احتفظ بمفتاح التشفير في <code>data/.hr-key</code> وبنَسخ احتياطية آمنة. فقدان المفتاح يعني تعذر قراءة البيانات المشفرة.</div></div>
                     </div>
                 </div>`;
                 document.getElementById('secPassword').onclick = () => A.showChangePassword();
                 document.getElementById('encToggle').onchange = async e => {
+                    if (!canEdit) { e.target.checked = !e.target.checked; return A.toast('لا تملك صلاحية تعديل إعدادات الأمان', 'error'); }
                     try {
                         await A.post('/db/encryption', { encryptAtRest: e.target.checked });
                         A.toast('تم تحديث إعداد التشفير'); await A.refresh({ rerender: false }); renderSecurity();
@@ -1442,6 +1842,7 @@
             };
 
             const renderDatabase = async () => {
+                const canEdit = A.can('settings', 'edit', 'database');
                 const status = await A.get('/db/status');
                 const data = status.data;
                 const cfg = data.config || {};
@@ -1477,11 +1878,11 @@
                             <div class="field"><label>المستخدم</label><input id="mysql_user" value="${h((cfg.mysql || {}).user || 'root')}"></div>
                             <div class="field"><label>كلمة المرور</label><input type="password" id="mysql_password" placeholder="••••••••"></div>
                         </div>
-                        <div class="row mt">
+                        ${canEdit ? `<div class="row mt">
                             <button class="btn" id="dbTest">${A.icon('refresh')} اختبار الاتصال</button>
                             <button class="btn btn-primary" id="dbSwitch">${A.icon('database')} التبديل ونقل البيانات</button>
                             <label class="switch"><input type="checkbox" id="dbKeep"> استخدام بيانات القاعدة الهدف إن وجدت</label>
-                        </div>
+                        </div>` : '<div class="small muted mt">وضع العرض فقط — لا تملك صلاحية تعديل إعدادات قاعدة البيانات.</div>'}
                         <div id="dbResult" class="mt"></div>
                         <div class="form-section"><h4>${A.icon('file')} النسخ الاحتياطية المتاحة</h4></div>
                         <div>${(data.backups || []).slice(0, 6).map(b => `<div class="stat-line"><span>${h(b.name)} ${b.encrypted ? '<span class="badge success">مشفّرة</span>' : ''}</span><strong>${(b.size / 1024).toFixed(1)} KB</strong></div>`).join('') || '<span class="small muted">لا توجد نسخ</span>'}</div>
@@ -1510,7 +1911,8 @@
                         password: document.getElementById('mysql_password').value || (cfg.mysql || {}).password
                     }
                 });
-                document.getElementById('dbTest').onclick = async () => {
+                const dbTestBtn = document.getElementById('dbTest');
+                if (dbTestBtn) dbTestBtn.onclick = async () => {
                     const box = document.getElementById('dbResult');
                     box.innerHTML = `<div class="alert">${A.icon('refresh')}<div>جارٍ اختبار الاتصال...</div></div>`;
                     try {
@@ -1518,7 +1920,8 @@
                         box.innerHTML = `<div class="alert success">${A.icon('checkCircle')}<div>${h(result.message)}</div></div>`;
                     } catch (err) { box.innerHTML = `<div class="alert danger">${A.icon('alert')}<div>${h(err.message)}</div></div>`; }
                 };
-                document.getElementById('dbSwitch').onclick = async () => {
+                const dbSwitchBtn = document.getElementById('dbSwitch');
+                if (dbSwitchBtn) dbSwitchBtn.onclick = async () => {
                     const body = { ...collect(), keepTargetData: document.getElementById('dbKeep').checked };
                     const yes = await A.confirm({ title: 'تبديل قاعدة البيانات', message: 'سيتم إنشاء نسخة أمان مشفرة ثم نقل البيانات الحالية إلى قاعدة البيانات الجديدة. تأكد من صحة بيانات الاتصال.', danger: true, confirmLabel: 'بدء التبديل' });
                     if (!yes) return;
@@ -1534,6 +1937,8 @@
             };
 
             const renderBackup = async () => {
+                const canCreate = A.can('settings', 'add', 'backup');
+                const canRestore = A.can('settings', 'delete', 'backup');
                 const status = await A.get('/db/status');
                 const backups = status.data.backups || [];
                 pane.innerHTML = `
@@ -1542,7 +1947,7 @@
                             <h4>${A.icon('lock')} إنشاء نسخة احتياطية مشفّرة</h4>
                             <p class="small muted">تُشفّر النسخة بـ AES-256-GCM مع مفتاح مشتق من كلمة المرور (PBKDF2-SHA256، 210,000 دورة). احفظ كلمة المرور في مكان آمن — لا يمكن استعادة النسخة بدونها.</p>
                             <div class="field"><label>كلمة مرور النسخة</label><input type="password" id="backupPass" placeholder="كلمة مرور قوية"></div>
-                            <button class="btn btn-primary" id="backupCreate">${A.icon('download')} إنشاء وتنزيل النسخة</button>
+                            ${canCreate ? `<button class="btn btn-primary" id="backupCreate">${A.icon('download')} إنشاء وتنزيل النسخة</button>` : '<div class="small muted">وضع العرض فقط — لا تملك صلاحية إنشاء النسخ الاحتياطية.</div>'}
                             <div class="alert warning mt">${A.icon('alert')}<div>تُنشأ نسخة أمان تلقائية مشفرة يوميًا وعند كل عملية استعادة أو تبديل قاعدة بيانات.</div></div>
                         </div>
                         <div class="card card-pad">
@@ -1550,7 +1955,7 @@
                             <p class="small muted">سيتم إنشاء نسخة أمان للحالة الحالية قبل الاستعادة. يدعم النظام نسخ <code>.hrbak</code> المشفرة وملفات JSON القديمة.</p>
                             <div class="field"><label>ملف النسخة</label><input type="file" id="restoreFile" accept=".hrbak,.json"></div>
                             <div class="field"><label>كلمة مرور النسخة (إن كانت مشفرة)</label><input type="password" id="restorePass"></div>
-                            <button class="btn btn-danger" id="restoreBtn">${A.icon('upload')} استعادة البيانات</button>
+                            ${canRestore ? `<button class="btn btn-danger" id="restoreBtn">${A.icon('upload')} استعادة البيانات</button>` : '<div class="small muted">وضع العرض فقط — لا تملك صلاحية استعادة النسخ الاحتياطية.</div>'}
                         </div>
                     </div>
                     <div class="card mt">
@@ -1559,7 +1964,8 @@
                             ${backups.length ? backups.map(b => `<div class="stat-line"><span>${h(b.name)} ${b.encrypted ? '<span class="badge success">مشفّرة</span>' : '<span class="badge warning">غير مشفرة</span>'}</span><span class="flex gap-sm center"><span class="small muted">${(b.size / 1024).toFixed(1)} KB • ${A.dateTime(b.createdAt)}</span><button class="btn btn-sm" data-download="${h(b.name)}">${A.icon('download')}</button></span></div>`).join('') : '<div class="small muted">لا توجد نسخ</div>'}
                         </div>
                     </div>`;
-                document.getElementById('backupCreate').onclick = async () => {
+                const backupCreateBtn = document.getElementById('backupCreate');
+                if (backupCreateBtn) backupCreateBtn.onclick = async () => {
                     const passphrase = document.getElementById('backupPass').value;
                     if (passphrase && passphrase.length < 8) return A.toast('كلمة المرور يجب أن تكون 8 أحرف على الأقل', 'error');
                     try {
@@ -1568,7 +1974,8 @@
                         A.route();
                     } catch (err) { A.toast(err.message, 'error'); }
                 };
-                document.getElementById('restoreBtn').onclick = async () => {
+                const restoreBtn = document.getElementById('restoreBtn');
+                if (restoreBtn) restoreBtn.onclick = async () => {
                     const file = document.getElementById('restoreFile').files[0];
                     if (!file) return A.toast('اختر ملف النسخة', 'warning');
                     if (!(await A.confirm({ title: 'استعادة البيانات', message: 'سيتم استبدال البيانات الحالية بمحتوى النسخة بعد إنشاء نسخة أمان. هل أنت متأكد؟', danger: true, confirmLabel: 'استعادة' }))) return;
@@ -1583,6 +1990,7 @@
             };
 
             const renderFingerprint = () => {
+                const canEdit = A.can('settings', 'edit', 'fingerprint');
                 const s = A.state.data.settings || {};
                 const device = s.fingerprintDevice || {};
                 pane.innerHTML = `<form id="fpForm" class="form-grid">
@@ -1595,13 +2003,14 @@
                     <div class="field"><label>طريقة المزامنة</label><select id="fp_sync"><option value="manual" ${device.syncMode === 'manual' ? 'selected' : ''}>يدوي</option><option value="push" ${device.syncMode === 'push' ? 'selected' : ''}>Push تلقائي</option></select></div>
                     <div class="field"><label>مفتاح واجهة الاستقبال (API Key)</label><input id="fp_apiKey" value="${h(device.apiKey || '')}" placeholder="اتركه فارغًا لعدم اشتراط مفتاح" autocomplete="off"><div class="help">يُرسل في ترويسة <code dir="ltr">X-Device-Key</code> عند إرسال البصمات.</div></div>
                     <div class="field"><label>كلمة مرور جهاز البصمة (اختياري)</label><input type="password" id="fp_pass" value=""></div>
-                    <div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ إعداد البصمة</button></div>
+                    ${canEdit ? `<div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ إعداد البصمة</button></div>` : '<div class="full small muted">وضع العرض فقط — لا تملك صلاحية تعديل إعدادات البصمة.</div>'}
                 </form>
                 <div class="alert mt">${A.icon('router')}<div>واجهات استقبال البصمات: <code dir="ltr">POST /api/fingerprint/punches</code> للوسيط (بدون تكرار)، و<code dir="ltr">POST /api/fingerprint/receive</code> للأجهزة. يُطابق الموظف بـ<b>الرقم الوظيفي</b> الذي يجب أن يساوي رقمه في جهاز البصمة.</div></div>
                 <div class="mt" id="fpBridge"><div class="card card-pad"><div class="empty">جارٍ تجهيز رابط الربط…</div></div></div>
                 <div class="mt" id="fpDevices"></div>`;
                 document.getElementById('fpForm').onsubmit = async e => {
                     e.preventDefault();
+                    if (!canEdit) return A.toast('لا تملك صلاحية تعديل إعدادات البصمة', 'error');
                     const fingerprintDevice = {
                         type: document.getElementById('fp_type').value,
                         ip: document.getElementById('fp_ip').value,
@@ -1671,6 +2080,7 @@
             };
 
             const renderNotificationSettings = () => {
+                const canEdit = A.can('settings', 'edit', 'notifications');
                 const s = A.state.data.settings || {};
                 const n = s.notifications || {};
                 pane.innerHTML = `<form id="notifForm" class="form-grid">
@@ -1683,10 +2093,11 @@
                     <div class="field"><label>حد رصيد الإجازات المنخفض (يوم)</label><input type="number" id="n_low" value="${n.lowLeaveBalanceDays || 3}"></div>
                     <div class="field"><label>حد تعليق طلب الإجازة (يوم)</label><input type="number" id="n_pending" value="${n.pendingLeaveDays || 2}"></div>
                     <div class="field"><label>انقطاع جهاز البصمة (ساعة)</label><input type="number" id="n_device" value="${n.deviceOfflineHours || 24}"></div>
-                    <div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ إعدادات الإشعارات</button></div>
+                    ${canEdit ? `<div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ إعدادات الإشعارات</button></div>` : '<div class="full small muted">وضع العرض فقط — لا تملك صلاحية تعديل إعدادات الإشعارات.</div>'}
                 </form>`;
                 document.getElementById('notifForm').onsubmit = async e => {
                     e.preventDefault();
+                    if (!canEdit) return A.toast('لا تملك صلاحية تعديل إعدادات الإشعارات', 'error');
                     const notifications = {
                         enabled: document.getElementById('n_enabled').checked,
                         lateMinutes: A.num(document.getElementById('n_late').value),
@@ -1724,6 +2135,7 @@
             };
 
             const renderLicense = async () => {
+                const canActivate = A.can('settings', 'edit', 'license');
                 let status = {};
                 try { status = await A.get('/license/status'); } catch (_) { }
                 const dev = status.mode === 'developer';
@@ -1744,7 +2156,7 @@
                         <h4>${A.icon('key')} تفعيل / تجديد الترخيص</h4>
                         <p class="small muted">ألصق مفتاح الترخيص الذي يرسله المطوّر. التجريبي والمحدود ينتهيان تلقائيًا في تاريخهما، والدائم لا ينتهي.</p>
                         <div class="field"><label>مفتاح الترخيص</label><textarea id="licKey" rows="5" style="font-size:11px;direction:ltr;text-align:left"></textarea></div>
-                        <button class="btn btn-primary" id="licActivate">${A.icon('check')} تفعيل الترخيص</button>
+                        ${canActivate ? `<button class="btn btn-primary" id="licActivate">${A.icon('check')} تفعيل الترخيص</button>` : '<div class="small muted">وضع العرض فقط — لا تملك صلاحية تعديل الترخيص.</div>'}
                         <div id="licResult" class="mt"></div>
                         ${dev ? `<div class="alert mt">${A.icon('checkCircle')}<div>وضع المطور مفعّل — لا يلزم ترخيص عند تشغيل الخادم بالأمر <code>node server.js --dev</code>.</div></div>` : ''}
                     </div>
@@ -1752,7 +2164,8 @@
                 document.getElementById('licCopy').onclick = async () => {
                     try { await navigator.clipboard.writeText(status.machineId || ''); A.toast('تم نسخ الرقم التسلسلي'); } catch (_) { A.toast('تعذر النسخ التلقائي', 'warning'); }
                 };
-                document.getElementById('licActivate').onclick = async () => {
+                const licActivateBtn = document.getElementById('licActivate');
+                if (licActivateBtn) licActivateBtn.onclick = async () => {
                     const box = document.getElementById('licResult');
                     const key = document.getElementById('licKey').value.trim();
                     if (!key) return A.toast('ألصق مفتاح الترخيص أولًا', 'warning');
@@ -1767,7 +2180,11 @@
                 };
             };
 
-            bindTabs(view, 'general', id => {
+            // [تعطيل 2026-12-23] ربط كل التبويبات دون فحص الصلاحية
+            // bindTabs(view, 'general', id => { ... });
+            // [إضافة 2026-12-23] عرض التبويب المختار بعد التحقق من صلاحيته
+            const renderSelected = id => {
+                if (!A.can('settings', 'view', id)) return;
                 if (id === 'general') renderGeneral();
                 else if (id === 'security') renderSecurity();
                 else if (id === 'database') renderDatabase();
@@ -1776,8 +2193,9 @@
                 else if (id === 'network') renderNetwork();
                 else if (id === 'license') renderLicense();
                 else renderNotificationSettings();
-            });
-            renderGeneral();
+            };
+            bindTabs(view, initialTab, renderSelected);
+            renderSelected(initialTab);
         }
     });
 

@@ -141,7 +141,10 @@
         receipt: '<path d="M5 3v18l2-1.5L9 21l2-1.5L13 21l2-1.5L17 21l2-1.5V3l-2 1.5L15 3l-2 1.5L11 3 9 4.5 7 3z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
         router: '<rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 17.5h.01M10 17.5h.01"/><path d="M12 14V6"/><path d="M8 6a4 4 0 018 0"/>'
     };
-    App.icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.sparkles}</svg>`;
+    // [تعطيل 2026-12-23] الأيقونات كانت بلا حجم افتراضي فتظهر ضخمة حيث لا يوجد تنسيق CSS محدد
+    // App.icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.sparkles}</svg>`;
+    // [إضافة 2026-12-23] حجم افتراضي 1em مثل رمز الإيموجي، وتتجاوزه قواعد CSS الخاصة (الأزرار والقوائم والبطاقات)
+    App.icon = (name, cls = '') => `<svg class="${cls}" width="1em" height="1em" style="vertical-align:-0.125em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.sparkles}</svg>`;
     // مؤشر تحميل فوري داخل تبويبات الوحدات — يظهر لحظة الضغط بدل انتظار الخادم
     App.loading = () => `<div class="empty"><div class="spinner" style="border-color:var(--line);border-top-color:var(--brand)"></div></div>`;
 
@@ -686,8 +689,18 @@
                 render: row => {
                     if (row.shiftId !== group.shiftId) return '<span class="muted">—</span>';
                     const period = (row.shiftPeriods || [])[index];
-                    if (!period || (!period.in && !period.out)) return '<span class="muted">—</span>';
-                    const extra = period.lateMinutes ? ` <span class="badge warning">تأخير ${period.lateMinutes}</span>`
+                    if (!period) return '<span class="muted">—</span>';
+                    // [تعديل 2026-12-25] عرض حالة الفترة: غائب / حاضر / تأخير / مبكر
+                    const hasPunch = !!(period.in || period.out);
+                    const stateText = period.statusLabel || '';
+                    const tone = period.absent ? 'danger' : period.status === 'late' ? 'warning'
+                        : (period.status === 'early' || period.status === 'present') ? 'success'
+                        : period.status === 'other' ? 'info' : '';
+                    if (!hasPunch) {
+                        return stateText ? `<span class="badge ${tone}">${escapeHtml(stateText)}</span>` : '<span class="muted">—</span>';
+                    }
+                    const extra = stateText ? ` <span class="badge ${tone}">${escapeHtml(stateText)}</span>`
+                        : period.lateMinutes ? ` <span class="badge warning">تأخير ${period.lateMinutes}</span>`
                         : period.earlyMinutes ? ` <span class="badge info">مبكر ${period.earlyMinutes}</span>` : '';
                     return `<span dir="ltr" class="raw">${escapeHtml(period.in || '—')} — ${escapeHtml(period.out || '—')}</span>${extra}`;
                 }
@@ -933,13 +946,52 @@
         return { render, set: (lat, lng) => { center = { lat: Number(lat) || center.lat, lng: Number(lng) || center.lng }; render(); } };
     };
 
-    App.can = (module, action = 'view') => {
+    // [تعطيل 2026-12-22] الكود الأصلي — صلاحية واحدة بمستوى واحد لكل مديول
+    // App.can = (module, action = 'view') => {
+    //     const user = App.state.user;
+    //     if (!user) return false;
+    //     if (user.role === 'admin') return true;
+    //     const levels = { none: 0, view: 1, add: 2, edit: 3, delete: 4, all: 5 };
+    //     const level = (App.state.permissions || {})[module] || 'none';
+    //     return (levels[level] || 0) >= (levels[action] || 0);
+    // };
+    // [إضافة 2026-12-22] فحص الصلاحيات مع دعم:
+    // 1) نطاق التبويب (scope) مثل A.can('accounts', 'add', 'vouchers')
+    // 2) مربعات الاختيار المتعددة { view, add, edit, delete, all, details }
+    // 3) المستويات النصية القديمة (none/view/add/edit/delete/all)
+    // 4) صلاحية «عرض التفاصيل» (details) لتفاصيل السندات والقيود
+    App.can = (module, action = 'view', scope = '') => {
         const user = App.state.user;
         if (!user) return false;
         if (user.role === 'admin') return true;
         const levels = { none: 0, view: 1, add: 2, edit: 3, delete: 4, all: 5 };
-        const level = (App.state.permissions || {})[module] || 'none';
-        return (levels[level] || 0) >= (levels[action] || 0);
+        const perms = App.state.permissions || {};
+        const allows = (value, act) => {
+            if (value === undefined || value === null) return false;
+            if (typeof value === 'object') {
+                if (act === 'details' && Object.prototype.hasOwnProperty.call(value, 'details')) return !!value.details;
+                if (value.all) return true;
+                if (act === 'details') return !!value.view;
+                return !!value[act];
+            }
+            if (act === 'details') return (levels[value] || 0) >= levels.view;
+            return (levels[value] || 0) >= (levels[act] || 0);
+        };
+        const scopedKeys = Object.keys(perms).filter(k => k.indexOf(module + '.') === 0);
+        let entry;
+        if (scope) {
+            const scopedKey = `${module}.${scope}`;
+            if (Object.prototype.hasOwnProperty.call(perms, scopedKey)) entry = perms[scopedKey];
+            else if (scopedKeys.length) return false; // توجد صلاحيات تبويبات ولا صلاحية لهذا التبويب
+            else entry = perms[module];
+        } else {
+            // [تعديل 2026-12-22] يُسمح بالإجراء العام إن سمحت به صلاحية المديول أو أي صلاحية تبويب
+            const hasModuleEntry = Object.prototype.hasOwnProperty.call(perms, module);
+            if (hasModuleEntry && allows(perms[module], action)) return true;
+            if (scopedKeys.length) return scopedKeys.some(k => allows(perms[k], action));
+            return hasModuleEntry ? allows(perms[module], action) : false;
+        }
+        return allows(entry, action);
     };
 
     // ───────────── التوجيه والقائمة ─────────────
@@ -1216,6 +1268,49 @@
     // المتكرر صورة الهيدر والخط الفاصل فقط، ويظهر اسم التقرير والفلاتر مرة واحدة أعلى الجدول،
     // وتتكرر رؤوس أعمدة الجدول من thead الجدول نفسه. هامش @page العلوي = 0 لتلتصق الصورة بحافة
     // الورق بلا الفراغ الكبير الذي كان يسببه position:fixed.
+    // يضبط جدول الطباعة: كل خلية في سطر واحد، وعرض كل عمود حسب أطول نص فيه،
+    // ويصغّر خط الجدول (ثم الجدول كاملًا عند الحاجة) ليتسع داخل عرض الصفحة.
+    const fitPrintTables = (doc, pageWidth) => {
+        const total = list => list.reduce((sum, n) => sum + n, 0);
+        doc.querySelectorAll('table.data').forEach(table => {
+            const cols = table.querySelectorAll('thead th').length;
+            if (!cols) return;
+            const avail = (table.parentElement && table.parentElement.clientWidth) || pageWidth;
+            const oldCols = table.querySelector('colgroup');
+            if (oldCols) oldCols.remove();
+            table.style.width = 'auto';
+            table.style.zoom = '';
+            table.style.tableLayout = 'auto';
+            // أقصى عرض محتوى لكل عمود من رؤوس الأعمدة وصفوف البيانات والإجماليات
+            const need = new Array(cols).fill(0);
+            table.querySelectorAll('tr').forEach(tr => {
+                let ci = 0;
+                for (const cell of tr.children) {
+                    const span = parseInt(cell.getAttribute('colspan') || '1', 10) || 1;
+                    if (span === 1 && ci < cols) need[ci] = Math.max(need[ci], cell.scrollWidth + 2);
+                    ci += span;
+                }
+            });
+            const needWidth = total(need);
+            if (!needWidth) return;
+            // إن زاد المحتوى عن عرض الصفحة يُصغّر الجدول كاملًا بنسبة واحدة (الخط والأعمدة معًا)
+            const zoom = needWidth > avail ? Math.max(0.1, avail / needWidth) : 1;
+            const target = avail / zoom;
+            const scale = target / needWidth;
+            const colgroup = doc.createElement('colgroup');
+            need.forEach(w => {
+                const col = doc.createElement('col');
+                col.style.width = (Math.floor(w * scale * 100) / 100) + 'px';
+                colgroup.appendChild(col);
+            });
+            table.insertBefore(colgroup, table.firstChild);
+            // table-layout:fixed يفرض العرض المحسوب حتى لا يوسّع المحتوى الجدول خارج الصفحة
+            table.style.tableLayout = 'fixed';
+            table.style.width = target + 'px';
+            if (zoom !== 1) table.style.zoom = zoom;
+        });
+    };
+
     App.print = ({ title, subtitle = '', html, landscape = false, filters = [] }) => {
         const settings = App.state.data.settings || {};
         const isLetter = String(settings.printerPaperSize || 'A4').toUpperCase() === 'LETTER';
@@ -1311,13 +1406,15 @@
                 .print-printed-by{display:block;margin-top:2px;color:#334155}
                 .print-foot-row>td{border:0 !important;padding:0 5px !important}
                 table{width:100%;border-collapse:collapse}
-                table.data{font-size:${Math.max(8, fontSize - 1)}px}
+                /* عرض الأعمدة يُحسب تلقائيًا في fitPrintTables حسب أطول نص في كل عمود */
+                table.data{width:auto;font-size:${Math.max(8, fontSize - 1)}px;table-layout:auto}
                 /* رأس أعمدة الجدول يتكرر أعلى كل صفحة، والتوقيع أسفل كل صفحة */
                 table.data thead{display:table-header-group}
                 table.data tfoot{display:table-footer-group}
-                table.data th, table.data td{border:1px solid #000 !important;padding:4px 5px;vertical-align:middle}
+                table.data th, table.data td{border:1px solid #000 !important;padding:4px 5px;vertical-align:middle;white-space:nowrap;overflow-wrap:normal}
                 table.data th{background:#e2e8f0 !important;color:#000 !important;font-weight:700;text-align:right}
                 table.data td{text-align:right}
+                table.data tbody tr:nth-child(even) td{background:#f8fafc !important}
                 table.data .num{text-align:left}
                 table.data tr{page-break-inside:avoid}
             </style></head><body>
@@ -1340,6 +1437,7 @@
         const firePrint = () => {
             if (printed) return;
             printed = true;
+            try { fitPrintTables(docFrame, frameWidth); } catch (_) {}
             try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (_) {}
             setTimeout(() => frame.remove(), 2000);
         };
