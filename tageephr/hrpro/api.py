@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 
 # ── إضافة 2026-12-14: وحدة السحب المباشر من أجهزة البصمة (بدون وسيط) ──
-from . import accounting, biometric_direct, engine, files, reports, store
+from . import accounting, biometric_direct, control, engine, files, notes, reports, store
 from .defaults import DEFAULT_SETTINGS, LEVELS, MODULES, ROLE_PRESETS
 from .utils import (
 	date_only, hash_password, is_legacy_plain, month_range, num, pad2, round2, sign_token,
@@ -25,6 +25,13 @@ MAX_ATTEMPTS = 6
 LOCK_WINDOW = 15 * 60
 PROTECTED_COLLECTIONS = {"auditLog", "notifications"}
 SERVER_ONLY = {"auditLog"}
+# [إضافة 2026-12-26] مجموعات نافذة الملاحظات — تُدار فقط عبر واجهة الملاحظات المخصصة
+NOTES_COLLECTIONS = {"notes", "noteTypes", "noteLog", "noteMessages", "noteAlerts"}
+# [إضافة 2026-12-26] مجموعات المخالفات والمتغيرات المالية والتعميمات وأنواع الحوافز
+CONTROL_COLLECTIONS = {"violations", "violationDegrees", "financialVariables", "variableTypes",
+                       "circulars", "circularTypes", "incentiveTypes", "controlLog", "controlMessages"}
+# [إضافة 2026-12-26] الحوافز تُقرأ من الواجهة العامة للتوافق لكن لا تُكتب إلا عبر واجهة الحوافز المخصصة
+CONTROL_WRITE_COLLECTIONS = {"incentives"}
 
 COLLECTION_MODULE = {
 	"employees": "employees", "employeeDocuments": "employees", "contracts": "employees",
@@ -49,6 +56,13 @@ COLLECTION_MODULE = {
 	"settings": "settings", "auditLog": "audit",
 	"accounts": "accounts", "vouchers": "accounts", "parties": "accounts",
 	"archiveItems": "archive", "archiveCategories": "archive",
+	# [إضافة 2026-12-26] مجموعات الملاحظات تتبع مديول notes المخصص
+	"notes": "notes", "noteTypes": "notes", "noteLog": "notes", "noteMessages": "notes", "noteAlerts": "notes",
+	# [إضافة 2026-12-26] مجموعات النوافذ الجديدة داخل مديول المستحقات والخصومات
+	"violations": "violations", "violationDegrees": "violations",
+	"financialVariables": "variables", "variableTypes": "variables",
+	"circulars": "circulars", "circularTypes": "circulars",
+	"incentiveTypes": "compensation", "controlLog": "settings", "controlMessages": "settings",
 }
 
 
@@ -67,7 +81,11 @@ ACCOUNTING_SCOPES = ("overview", "chart", "parties", "vouchers", "opening", "sta
 USERS_SCOPES = ("list", "audit")
 SETTINGS_SCOPES = ("general", "security", "database", "backup", "fingerprint", "notifications",
                    "network", "license")
-MODULE_SCOPES = {"accounts": ACCOUNTING_SCOPES, "users": USERS_SCOPES, "settings": SETTINGS_SCOPES}
+# [تعديل 2026-12-27] نطاق صلاحية مستقل لكل واجهة (تبويب) داخل مديول المستحقات والخصومات
+COMPENSATION_SCOPES = ("allowances", "deductions", "assignments", "incentives", "advances", "loans",
+                       "insurance", "secret_incentives")
+MODULE_SCOPES = {"accounts": ACCOUNTING_SCOPES, "users": USERS_SCOPES, "settings": SETTINGS_SCOPES,
+                 "compensation": COMPENSATION_SCOPES}
 PERMISSION_ACTIONS = ("view", "add", "edit", "delete", "details", "all")
 # [تعديل 2026-12-23] خريطة واحدة لنطاقات صلاحيات المجموعات بدل شروط متكررة
 COLLECTION_PERMISSIONS = {
@@ -77,6 +95,17 @@ COLLECTION_PERMISSIONS = {
 	"parties": ("accounts", "parties"),
 	"accounts": ("accounts", "chart"),
 	"currencies": ("accounts", "currencies"),
+	# [تعديل 2026-12-27] كل مجموعة في المستحقات والخصومات تتبع صلاحية تبويبها
+	"allowanceTypes": ("compensation", "allowances"),
+	"deductionTypes": ("compensation", "deductions"),
+	"employeeAllowances": ("compensation", "assignments"),
+	"employeeDeductions": ("compensation", "assignments"),
+	"incentives": ("compensation", "incentives"),
+	"advances": ("compensation", "advances"),
+	"advancePayments": ("compensation", "advances"),
+	"loans": ("compensation", "loans"),
+	"loanPayments": ("compensation", "loans"),
+	"insuranceRecords": ("compensation", "insurance"),
 }
 
 
@@ -179,8 +208,10 @@ def _module_scoped_entries(perms, module):
 # [إضافة 2026-12-22] نسخة جديدة من has_permission تدعم نطاق التبويب (scope).
 # - إن وُجدت صلاحية خاصة بالتبويب استُخدمت وحدها.
 # - إن وُجدت صلاحيات تبويبات للمديول ولم يوجد تبويب محدد فهذا التبويب ممنوع.
-# - إن لم توجد صلاحيات تبويبات يُستخدم مستوى المديول القديم كما هو.
-def has_permission(user, module, action="view", scope=None):
+# - إن لم توجد صلاحيات تبويبات يُستخدم مستوى المديول القديم كما هو،
+#   إلا إذا مُرر module_fallback=False (فحص صارم مثل الحافز السري).
+# [تعديل 2026-12-27] معامل module_fallback يجمع الفحص الصارم في دالة واحدة بدل تكراره
+def has_permission(user, module, action="view", scope=None, module_fallback=True):
 	if not user:
 		return False
 	if user.get("role") == "admin":
@@ -190,7 +221,7 @@ def has_permission(user, module, action="view", scope=None):
 		scoped_key = "%s.%s" % (module, scope)
 		if scoped_key in perms:
 			return _perm_entry_allows(perms.get(scoped_key), action)
-		if _module_scoped_entries(perms, module):
+		if _module_scoped_entries(perms, module) or not module_fallback:
 			return False
 		return _perm_entry_allows(perms.get(module, "none"), action)
 	# [تعديل 2026-12-22] يُسمح بدخول المديول إذا سمحت به صلاحية المديول أو أي صلاحية تبويب
@@ -391,6 +422,15 @@ def auth_login(ctx):
 	             or str(u.get("email") or "").lower() == str(username).lower()), None)
 	if not user or user.get("disabled"):
 		_register_failure(key)
+		# [إضافة 2026-12-28] تدقيق محاولات الدخول بمستخدم غير موجود أو حساب معطل
+		engine.add_audit(ctx.state, {
+			"userId": user.get("id") if user else "", "userName": user.get("name") if user else str(username)[:80],
+			"action": "login_failed", "module": "users", "collection": "users",
+			"recordId": user.get("id") if user else "",
+			"details": "محاولة دخول لحساب معطل" if user else "محاولة دخول بمستخدم غير موجود",
+			"ip": getattr(frappe.local, "request", None) and frappe.local.request.remote_addr or "",
+		})
+		_commit(ctx)
 		raise ApiError("اسم المستخدم أو كلمة المرور غير صحيحة", 401)
 	stored = user.get("passwordHash") or user.get("password")
 	if not verify_password(password, stored):
@@ -448,6 +488,19 @@ def auth_change_password(ctx):
 
 
 # ═════════ التهيئة العامة ═════════
+def _employee_view(state, employee, day=None):
+	"""[إضافة 2026-12-28] نسخة عرض محسوبة الأجور للعرض فقط (لا تُحفظ في سجل الموظف)."""
+	if not isinstance(employee, dict):
+		return employee
+	view = dict(employee)
+	try:
+		view.update(engine.employee_wage_summary(state, employee, day=day))
+		view["effectivePayrollSettings"] = engine.employee_payroll_settings(state, employee)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "TageepHR employee view")
+	return view
+
+
 @route("GET", r"/bootstrap")
 def bootstrap(ctx):
 	s = ctx.state
@@ -460,7 +513,9 @@ def bootstrap(ctx):
 	employees = [e for e in s.get("employees") or [] if can_view_employees and (not branch_id or e.get("branchId") == branch_id)]
 	self_emps = [e for e in s.get("employees") or [] if has_permission(user, "self", "view") and user.get("employeeId") and e.get("id") == user["employeeId"]]
 	merged = employees if employees else self_emps
-	visible_notifications = [n for n in s.get("notifications") or [] if not n.get("dismissed")]
+	# [تعديل 2026-12-26] لا تظهر تنبيهات الملاحظات الإدارية لغير المخولين، ولا الملاحظة الموجهة لغير صاحبها
+	visible_notifications = [n for n in s.get("notifications") or []
+	                         if not n.get("dismissed") and _note_notification_allowed(user, n)]
 	today = today_iso()
 	if daily_work_materialize(s, today):
 		_commit(ctx)
@@ -475,7 +530,8 @@ def bootstrap(ctx):
 		"leaveTypes": s.get("leaveTypes"), "leavePolicy": s.get("leavePolicy"),
 		"payrollSettings": s.get("payrollSettings"), "documentTypes": s.get("documentTypes"),
 		"allowanceTypes": s.get("allowanceTypes"), "deductionTypes": s.get("deductionTypes"),
-		"employees": merged,
+		# [تعديل 2026-12-28] إضافة القيم المحسوبة (إجمالي الراتب/اليومي/الساعة/طريقة الاحتساب/الإعدادات الفعّالة) للعرض
+		"employees": [_employee_view(s, e, today) for e in merged],
 		"tasks": [t for t in s.get("tasks") or [] if (has_permission(user, "tasks", "view") and (not branch_id or not t.get("branchId") or t.get("branchId") == branch_id))
 		          or (user.get("employeeId") and t.get("employeeId") == user.get("employeeId"))],
 		"dailyWorks": [w for w in s.get("dailyWorks") or []
@@ -597,8 +653,20 @@ def employee_profile(ctx, emp_id):
 	range_ = month_range(now.year, now.month)
 	engine.process_attendance(s, {"from": range_["from"], "to": range_["to"], "employeeId": emp["id"]})
 	_commit(ctx)
+	# [إضافة 2026-12-26] قسم الملاحظات في ملف الموظف — السجلات المسموح بها فقط
+	note_rows = []
+	if has_permission(ctx.user, "notes", "view"):
+		note_rows = [notes.serialize_note(s, n, ctx.user) for n in s.get("notes") or [] if n.get("employeeId") == emp["id"]]
+	elif is_self:
+		note_rows = [notes.serialize_public(s, n) for n in s.get("notes") or []
+		             if n.get("employeeId") == emp["id"] and n.get("directedToEmployee") is True
+		             and n.get("status") not in ("draft", "cancelled") and n.get("noteNumber")]
+	note_rows.sort(key=lambda r: ((r.get("noteDate") or ""), (r.get("createdAt") or "")), reverse=True)
+	emp_view = _employee_view(s, emp, today_iso())
 	return {
-		"employee": emp,
+		"employee": emp_view,
+		"effectivePayrollSettings": emp_view.get("effectivePayrollSettings") or engine.employee_payroll_settings(s, emp),
+		"notes": note_rows,
 		"attendance": engine.attendance_summary_for_employee(s, emp["id"], range_["from"], range_["to"]),
 		"today": next((d for d in s.get("attendanceDaily") or [] if d.get("empId") == emp["id"] and d.get("date") == today_iso()), None),
 		"payslips": sorted([p for p in s.get("payslips") or [] if p.get("employeeId") == emp["id"]],
@@ -878,7 +946,7 @@ def attendance_daily(ctx):
 
 ATTENDANCE_STATUS_LABELS = {
 	"present": "حاضر", "late": "متأخر", "absent": "غائب", "leave": "إجازة",
-	"half_day": "نصف يوم", "missing_punch": "بصمة ناقصة", "weekend": "عطلة أسبوعية",
+	"half_day": "نصف يوم", "missing_punch": "بصمة ناقصة", "task": "مهمة عمل", "holiday": "عطلة رسمية", "weekend": "عطلة أسبوعية",
 	"holiday": "عطلة رسمية", "remote": "عمل عن بعد", "future": "لم يحن", "not_tracked": "غير متتبع",
 }
 ATTENDANCE_SOURCE_LABELS = {"fingerprint": "جهاز بصمة", "mobile": "جوال", "correction": "تصحيح", "leave": "إجازة"}
@@ -999,8 +1067,16 @@ def attendance_create_correction(ctx):
 	}
 	correction["approvalStatus"] = correction["statusApproval"]
 	s.setdefault("attendanceCorrections", []).append(correction)
+	correction.update({
+		"periodName": str(body.get("periodName") or "").strip(),
+		"taskId": str(body.get("taskId") or "").strip(),
+		"taskName": str(body.get("taskName") or "").strip(),
+		"lateAction": str(body.get("lateAction") or ("excuse" if body.get("status") == "present" else "deduct")).strip(),
+		"lateConversionLeaveTypeId": str(body.get("lateConversionLeaveTypeId") or emp.get("lateConversionLeaveTypeId") or "").strip(),
+	})
 	ctx.audit("create", "attendance", "attendanceCorrections", correction["id"],
-	          "معالجة بصمة %s %s → %s" % (emp.get("name"), correction["date"], body.get("status")))
+	          "معالجة بصمة %s %s → %s%s" % (emp.get("name"), correction["date"], body.get("status"),
+	                                         (" (فترة: %s)" % body["periodName"] if body.get("periodName") else "")))
 	if auto_approve:
 		engine.process_attendance(s, {"from": correction["date"], "to": correction["date"], "employeeId": emp["id"]})
 	engine.notify(s, {"key": "correction:%s" % correction["id"], "type": "attendance_correction",
@@ -1009,6 +1085,130 @@ def attendance_create_correction(ctx):
 	                  "link": "#/attendance"})
 	_commit(ctx)
 	return {"data": correction, "message": "تم حفظ معالجة البصمة بنجاح"}
+
+
+@route("POST", r"/attendance/processing-preview", permission=("attendance", "view"))
+def attendance_processing_preview(ctx):
+	"""معاينة مرنة للموظف/الفرع والفترات قبل إنشاء المعالجة المجمعة."""
+	body = ctx.body or {}
+	frm = date_only(body.get("from")) or today_iso()
+	to = date_only(body.get("to")) or frm
+	if frm > to:
+		raise ApiError("تاريخ البداية بعد تاريخ النهاية")
+	scope = str(body.get("scopeType") or "employee").lower()
+	employee_id = str(body.get("employeeId") or "").strip()
+	branch_id = str(body.get("branchId") or "").strip()
+	employees = [e for e in (ctx.state.get("employees") or []) if e.get("status") != "terminated"]
+	if scope == "employee":
+		if not employee_id:
+			raise ApiError("اختر الموظف")
+		employees = [e for e in employees if e.get("id") == employee_id]
+	elif scope == "branch":
+		if branch_id:
+			employees = [e for e in employees if e.get("branchId") == branch_id]
+	else:
+		raise ApiError("نوع المعالجة غير صالح")
+	if not employees:
+		raise ApiError("لا توجد بيانات للمعالجة المحددة")
+	ids = {e.get("id") for e in employees}
+	engine.process_attendance(ctx.state, {"from": frm, "to": to,
+	                                     "employeeId": employee_id if scope == "employee" else None,
+	                                     "branchId": branch_id if scope == "branch" else None})
+	rows = engine.attendance_for(ctx.state, frm, to, {"employeeId": employee_id if scope == "employee" else None,
+	                                                "branchId": branch_id if scope == "branch" else None})
+	rows = [r for r in rows if r.get("empId") in ids]
+	rows = engine.attach_shift_periods(ctx.state, rows, frm, to)
+	rows.sort(key=lambda r: (r.get("date", ""), r.get("employeeName", "")))
+	return {"data": rows, "scopeType": scope, "employeeCount": len(employees), "from": frm, "to": to}
+
+
+@route("POST", r"/attendance/corrections/batch", permission=("attendance", "add"))
+def attendance_create_batch_corrections(ctx):
+	"""إنشاء معالجة لموظف أو فرع على نطاق تاريخ وفترة/حالة محددة."""
+	body = ctx.body or {}
+	frm = date_only(body.get("from")) or today_iso()
+	to = date_only(body.get("to")) or frm
+	if frm > to:
+		raise ApiError("تاريخ البداية بعد تاريخ النهاية")
+	scope = str(body.get("scopeType") or "employee").lower()
+	employee_id = str(body.get("employeeId") or "").strip()
+	branch_id = str(body.get("branchId") or "").strip()
+	status = str(body.get("status") or "").strip()
+	allowed = ["present", "late", "half_day", "absent", "leave", "remote", "task", "missing_punch", "weekend", "holiday"]
+	if status not in allowed:
+		raise ApiError("نوع المعالجة غير صالح")
+	if status == "leave" and not body.get("leaveTypeId"):
+		raise ApiError("اختر نوع الإجازة")
+	employees = list(ctx.state.get("employees") or [])
+	if scope == "employee":
+		if not employee_id:
+			raise ApiError("اختر الموظف")
+		employees = [e for e in employees if e.get("id") == employee_id]
+	elif scope == "branch":
+		if branch_id:
+			employees = [e for e in employees if e.get("branchId") == branch_id]
+	else:
+		raise ApiError("نوع المعالجة غير صالح")
+	if not employees:
+		raise ApiError("لا يوجد موظفون في نطاق المعالجة")
+	auto_approve = has_permission(ctx.user, "attendance", "edit")
+	created = []
+	for emp in employees:
+		if emp.get("status") == "terminated":
+			continue
+		ctx.scope_branch(emp.get("branchId"))
+		day = frm
+		while day <= to:
+			correction = {
+				"id": uid("ac_"), "empId": emp["id"], "employeeName": emp.get("name") or "",
+				"branchId": emp.get("branchId") or "", "date": day, "status": status,
+				"checkIn": str(body.get("checkIn") or "").strip(),
+				"checkOut": str(body.get("checkOut") or "").strip(),
+				"leaveTypeId": str(body.get("leaveTypeId") or "").strip(),
+				"periodName": str(body.get("periodName") or "").strip(),
+				"taskId": str(body.get("taskId") or "").strip(),
+				"taskName": str(body.get("taskName") or "").strip(),
+				"lateAction": str(body.get("lateAction") or ("excuse" if status == "present" else "deduct")).strip(),
+				"lateConversionLeaveTypeId": str(body.get("lateConversionLeaveTypeId") or emp.get("lateConversionLeaveTypeId") or "").strip(),
+				"dayPortion": (num(body.get("dayPortion"), 0.5) or 0.5) if status == "half_day" else (num(body.get("dayPortion"), 1) or 1),
+				"excuseLate": body.get("lateAction") == "excuse" or (status == "present" and body.get("lateAction") != "deduct"),
+				"treatAsPresent": status == "present",
+				"reason": str(body.get("reason") or "").strip(),
+				"requestedBy": ctx.user.get("name") or "", "requestedById": ctx.user.get("id") or "",
+				"statusApproval": "approved" if auto_approve else "pending", "createdAt": engine._now(),
+			}
+			correction["approvalStatus"] = correction["statusApproval"]
+			ctx.state.setdefault("attendanceCorrections", []).append(correction)
+			created.append(correction)
+			if auto_approve:
+				engine.process_attendance(ctx.state, {"from": day, "to": day, "employeeId": emp["id"]})
+			day = (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+	if body.get("lateAction") == "convert":
+		convert_ids = [emp["id"] for emp in employees]
+		month_keys = set()
+		first = datetime.strptime(frm, "%Y-%m-%d")
+		last = datetime.strptime(to, "%Y-%m-%d")
+		cursor = datetime(first.year, first.month, 1)
+		while cursor <= last:
+			month_keys.add((cursor.year, cursor.month))
+			cursor = datetime(cursor.year + (1 if cursor.month == 12 else 0),
+			                  1 if cursor.month == 12 else cursor.month + 1, 1)
+		for year, month in sorted(month_keys):
+			engine.run_late_conversion(ctx.state, {
+				"year": year, "month": month,
+				"employeeIds": convert_ids,
+				"branchId": branch_id if scope == "branch" else "",
+				"leaveTypeId": str(body.get("lateConversionLeaveTypeId") or body.get("leaveTypeId") or "").strip(),
+				"userName": ctx.user.get("name") or "",
+			})
+	ctx.audit("batch_process_attendance", "attendance", "attendanceCorrections", "",
+	          "معالجة حضور مجمعة %s موظف من %s إلى %s بحالة %s" % (len({c["empId"] for c in created}), frm, to, status))
+	engine.notify(ctx.state, {"key": "attendance-batch:%s" % engine._now(), "type": "attendance_correction",
+	                  "severity": "success" if auto_approve else "info", "title": "معالجة حضور مجمعة",
+	                  "message": "تمت معالجة %s يوم/موظف من %s إلى %s" % (len(created), frm, to), "link": "#/attendance"})
+	_commit(ctx)
+	return {"data": {"created": len(created), "corrections": created[:100]},
+	        "message": "تمت المعالجة لـ %s يوم/موظف بنجاح" % len(created)}
 
 
 @route("GET", r"/attendance/corrections", permission=("attendance", "view"))
@@ -1700,9 +1900,11 @@ def payroll_settings_save(ctx):
 	s["payrollSettings"] = {**(s.get("payrollSettings") or {}), **(body.get("payrollSettings") or {})}
 	if body.get("leavePolicy"):
 		s["leavePolicy"] = {**(s.get("leavePolicy") or {}), **body["leavePolicy"]}
-	ctx.audit("update", "payroll", "payrollSettings", "", "تحديث إعدادات الرواتب")
+	recalculated = engine.reapply_open_payroll_settings(s)
+	ctx.audit("update", "payroll", "payrollSettings", "", "تحديث إعدادات الرواتب وإعادة حساب %s كشفًا في الفترات المفتوحة" % recalculated)
 	_commit(ctx)
-	return {"data": s["payrollSettings"], "leavePolicy": s["leavePolicy"], "message": "تم حفظ إعدادات الرواتب"}
+	return {"data": s["payrollSettings"], "leavePolicy": s["leavePolicy"],
+	        "recalculated": recalculated, "message": "تم حفظ إعدادات الرواتب وتحديث %s كشفًا مرتبطًا" % recalculated}
 
 
 @route("POST", r"/payroll/periods", permission=("payroll", "add"))
@@ -1832,7 +2034,11 @@ def payroll_update_payslip(ctx, slip_id):
 	               "fromDate": slip.get("fromDate"), "toDate": slip.get("toDate")})
 	emp = next((e for e in s.get("employees") or [] if e.get("id") == slip.get("employeeId")), None)
 	if emp:
-		recalc = engine.compute_employee_payslip(s, {**emp, "baseSalary": slip.get("baseSalary"), "__items": slip.get("items")}, period)
+		emp_calc = {**emp, "baseSalary": slip.get("baseSalary"), "__items": slip.get("items")}
+		# [إضافة 2026-12-28] إمكانية إعادة الحساب بطريقة احتساب مختارة دون تغيير ملف الموظف
+		if body.get("calculationBasis") in ("gross", "base"):
+			emp_calc["calculationBasis"] = body["calculationBasis"]
+		recalc = engine.compute_employee_payslip(s, emp_calc, period)
 		recalc.update({"id": slip["id"], "items": slip.get("items"), "status": "draft"})
 		recalc["notes"] = body["notes"] if body.get("notes") is not None else slip.get("notes", "")
 		slip.clear()
@@ -1956,6 +2162,10 @@ def reports_export(ctx):
 	columns = report["columns"]
 	fmt = str(ctx.body.get("format") or "csv").lower()
 	stamp = time.strftime("%Y%m%d-%H%M%S")
+	# [إضافة 2026-12-28] تدقيق تصدير التقارير
+	ctx.audit("export", "reports", "reportTemplates", report_id,
+	          "تصدير تقرير %s (%s)" % (report.get("title") or report_id, fmt))
+	_commit(ctx)
 	if fmt in ("xlsx", "excel"):
 		content = files.build_xlsx(columns, report["rows"], report.get("title") or "تقرير")
 		return _download(content, "report-%s-%s.xlsx" % (report_id, stamp))
@@ -1964,7 +2174,25 @@ def reports_export(ctx):
 
 
 # ═════════ الإشعارات ═════════
+# [إضافة 2026-12-26] تنبيهات الملاحظات الإدارية للمخولين فقط، والموجهة للموظف صاحبها فقط
+NOTES_ADMIN_NOTIFICATION_TYPES = ("notes_repeat", "notes_quality", "notes_tamper")
+
+
+def _note_notification_allowed(user, n):
+	typ = (n or {}).get("type") or ""
+	if typ in NOTES_ADMIN_NOTIFICATION_TYPES:
+		return has_permission(user, "notes", "view")
+	# [إضافة 2026-12-26] تنبيهات محاولات التعديل/الحذف في النوافذ الجديدة للمخولين فقط
+	if typ == "control_tamper":
+		return has_permission(user, n.get("moduleKey") or "violations", "view")
+	if typ == "note_directed":
+		return has_permission(user, "notes", "view") or bool(
+			user and user.get("employeeId") and n.get("employeeId") == user.get("employeeId"))
+	return True
+
+
 def _visible_notifications(user, rows):
+	rows = [n for n in rows if _note_notification_allowed(user, n)]
 	broad = (has_permission(user, "employees", "view") or has_permission(user, "payroll", "view")
 	         or has_permission(user, "tasks", "view") or user.get("role") == "admin")
 	if broad:
@@ -1999,7 +2227,7 @@ def notifications_read_all(ctx):
 @route("POST", r"/notifications/(?P<note_id>[^/]+)/read")
 def notification_read(ctx, note_id):
 	n = next((x for x in ctx.state.get("notifications") or [] if x.get("id") == note_id), None)
-	if not n:
+	if not n or not _note_notification_allowed(ctx.user, n):
 		raise ApiError("الإشعار غير موجود", 404)
 	n.update({"read": True, "readAt": engine._now()})
 	_commit(ctx)
@@ -2009,7 +2237,7 @@ def notification_read(ctx, note_id):
 @route("DELETE", r"/notifications/(?P<note_id>[^/]+)")
 def notification_dismiss(ctx, note_id):
 	n = next((x for x in ctx.state.get("notifications") or [] if x.get("id") == note_id), None)
-	if n:
+	if n and _note_notification_allowed(ctx.user, n):
 		n["dismissed"] = True
 		_commit(ctx)
 	return {"ok": True}
@@ -3367,9 +3595,14 @@ def self_create_request(ctx):
 		amount = num(body.get("amount"))
 		if amount <= 0:
 			raise ApiError("أدخل مبلغ السلفة المطلوب")
-		max_percent = num((s.get("payrollSettings") or {}).get("advanceMaxPercentOfSalary"), 30)
-		if max_percent > 0 and amount > round2(num(emp.get("baseSalary")) * max_percent / 100.0):
-			raise ApiError("الحد الأقصى للسلفة %s%% من الراتب الأساسي" % max_percent)
+		# [تعديل 2026-12-28] سقف السلفة من إعدادات الموظف الفعّالة ووعاء أجره حسب طريقة الاحتساب
+		advance_ps = engine.employee_payroll_settings(s, emp)
+		max_percent = num(advance_ps.get("advanceMaxPercentOfSalary"), 30)
+		if max_percent > 0:
+			advance_base = engine.employee_wage_basis(s, emp)
+			if amount > round2(advance_base * max_percent / 100.0):
+				raise ApiError("الحد الأقصى للسلفة %s%% من %s" % (
+					max_percent, "إجمالي الراتب" if engine.employee_calculation_basis(emp) == "gross" else "الراتب الأساسي"))
 		if any(r.get("employeeId") == emp["id"] and r.get("type") == "advance" and r.get("status") == "pending" for r in s.get("selfRequests") or []):
 			raise ApiError("لديك طلب سلفة قيد المراجعة بالفعل")
 	if type_ != "advance" and not str(body.get("details") or "").strip():
@@ -3607,10 +3840,13 @@ def settings_save(ctx):
 		accounting.ensure_currencies(s)
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "TageepHR ensure currencies")
-	ctx.audit("update", "settings", "settings", "", "تحديث إعدادات النظام")
+	# كل إعداد عام يؤثر في الحضور أو الرواتب يُطبق فورًا على الفترات المفتوحة.
+	recalculated = engine.reapply_open_payroll_settings(s)
+	ctx.audit("update", "settings", "settings", "", "تحديث إعدادات النظام وإعادة حساب %s كشفًا" % recalculated)
 	_commit(ctx)
 	return {"data": s["settings"], "payrollSettings": s.get("payrollSettings"),
-	        "leavePolicy": s.get("leavePolicy"), "message": "تم حفظ الإعدادات"}
+	        "leavePolicy": s.get("leavePolicy"), "recalculated": recalculated,
+	        "message": "تم حفظ الإعدادات وتحديث %s كشفًا مرتبطًا" % recalculated}
 
 
 @route("GET", r"/system/network", permission=("settings", "view"))
@@ -3812,12 +4048,15 @@ def import_employees(ctx):
 			continue
 		branch_name = _cell(row, "الفرع", "branch")
 		department_name = _cell(row, "القسم", "department")
+		basis_text = str(_cell(row, "طريقة الاحتساب", "calculationBasis") or "").strip().lower()
+		basis = "base" if basis_text in ("base", "basic", "أساسي", "الأساسي", "الراتب الأساسي", "على الراتب الأساسي") else "gross"
 		emp = {
 			"id": uid("em_"),
 			"name": name,
 			"employeeNumber": str(number) if number else _next_number(employees),
 			"nationalId": str(national_id),
 			"baseSalary": num(_cell(row, "الراتب الأساسي", "الراتب", "baseSalary")),
+			"calculationBasis": basis,
 			"branchId": next((b.get("id") for b in branches if b.get("name") == branch_name), ""),
 			"departmentId": next((d.get("id") for d in departments if d.get("name") == department_name), ""),
 			"jobTitle": _cell(row, "المسمى الوظيفي", "الوظيفة", "jobTitle"),
@@ -3846,15 +4085,23 @@ def export_employees(ctx):
 	columns = [{"key": "employeeNumber", "label": "رقم الموظف"}, {"key": "name", "label": "اسم الموظف"},
 	           {"key": "nationalId", "label": "الهوية"}, {"key": "branch", "label": "الفرع"},
 	           {"key": "department", "label": "القسم"}, {"key": "jobTitle", "label": "المسمى الوظيفي"},
-	           {"key": "baseSalary", "label": "الراتب الأساسي"}, {"key": "joinDate", "label": "تاريخ التعيين"},
+	           {"key": "baseSalary", "label": "الراتب الأساسي"},
+	           # [إضافة 2026-12-28] الأجور المحسوبة وطريقة الاحتساب
+	           {"key": "totalSalary", "label": "إجمالي الراتب"}, {"key": "calculationBasisLabel", "label": "طريقة الاحتساب"},
+	           {"key": "dailyWage", "label": "الأجر اليومي"}, {"key": "hourlyWage", "label": "الأجر بالساعة"},
+	           {"key": "joinDate", "label": "تاريخ التعيين"},
 	           {"key": "phone", "label": "الهاتف"}, {"key": "email", "label": "البريد"},
 	           {"key": "status", "label": "الحالة"}]
 	rows = []
+	view_day = today_iso()
 	for emp in state.get("employees") or []:
+		wage = engine.employee_wage_summary(state, emp, view_day)
 		rows.append({"employeeNumber": emp.get("employeeNumber") or "", "name": emp.get("name") or "",
 		             "nationalId": emp.get("nationalId") or "", "branch": branches.get(emp.get("branchId"), ""),
 		             "department": departments.get(emp.get("departmentId"), ""),
 		             "jobTitle": emp.get("jobTitle") or "", "baseSalary": num(emp.get("baseSalary")),
+		             "totalSalary": wage["totalSalary"], "calculationBasisLabel": wage["calculationBasisLabel"],
+		             "dailyWage": wage["dailyWage"], "hourlyWage": wage["hourlyWage"],
 		             "joinDate": emp.get("joinDate") or "", "phone": emp.get("phone") or "",
 		             "email": emp.get("email") or "",
 		             "status": "منتهي" if emp.get("status") == "terminated" else "نشط"})
@@ -3883,6 +4130,11 @@ def _voucher_summary(voucher):
 
 @route("GET", r"/collections/(?P<name>[^/]+)")
 def collection_list(ctx, name):
+	if name in NOTES_COLLECTIONS:
+		raise ApiError("مجموعات الملاحظات تُقرأ من واجهة الملاحظات المخصصة", 403)
+	# [إضافة 2026-12-26] النوافذ الجديدة تُقرأ من واجهاتها المخصصة
+	if name in CONTROL_COLLECTIONS:
+		raise ApiError("هذه المجموعة تُقرأ من واجهة النافذة المخصصة", 403)
 	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
@@ -3920,11 +4172,20 @@ def collection_list(ctx, name):
 	# [إضافة 2026-12-22] إخفاء بنود السند وملاحظاته عمن لا يملك صلاحية الاطلاع على التفاصيل
 	if name == "vouchers" and not has_permission(ctx.user, "accounts", "details", "vouchers"):
 		rows = [_voucher_summary(r) for r in rows]
+	# [إضافة 2026-12-28] قيم أجور الموظفين المحسوبة للعرض فقط
+	if name == "employees":
+		view_day = today_iso()
+		rows = [_employee_view(ctx.state, r, view_day) for r in rows]
 	return {"data": rows}
 
 
 @route("POST", r"/collections/(?P<name>[^/]+)")
 def collection_create(ctx, name):
+	if name in NOTES_COLLECTIONS:
+		raise ApiError("عمليات الملاحظات تُدار من واجهة الملاحظات المخصصة", 403)
+	# [إضافة 2026-12-26] منع الكتابة العامة على مجموعات النوافذ الجديدة والحوافز
+	if name in CONTROL_COLLECTIONS or name in CONTROL_WRITE_COLLECTIONS:
+		raise ApiError("تُدار عمليات هذه النافذة من واجهتها المخصصة", 403)
 	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
@@ -3944,6 +4205,8 @@ def collection_create(ctx, name):
 		raise ApiError("لا يمكن الإضافة لهذه المجموعة")
 	container.append(payload)
 	_financial_collection_hook(ctx, name, payload)
+	if name == "employees":
+		engine.reapply_open_payroll_settings(ctx.state)
 	ctx.audit("create", module, name, payload["id"], "إضافة سجل %s" % name)
 	_commit(ctx)
 	return {"data": payload, "message": "تمت الإضافة بنجاح"}
@@ -3951,6 +4214,10 @@ def collection_create(ctx, name):
 
 @route("PUT", r"/collections/(?P<name>[^/]+)/(?P<record_id>[^/]+)")
 def collection_update(ctx, name, record_id):
+	if name in NOTES_COLLECTIONS:
+		raise ApiError("عمليات الملاحظات تُدار من واجهة الملاحظات المخصصة", 403)
+	if name in CONTROL_COLLECTIONS or name in CONTROL_WRITE_COLLECTIONS:
+		raise ApiError("تُدار عمليات هذه النافذة من واجهتها المخصصة", 403)
 	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
@@ -3977,6 +4244,8 @@ def collection_update(ctx, name, record_id):
 	payload["updatedAt"] = engine._now()
 	_validate_record(ctx.state, name, payload, record_id)
 	record.update(payload)
+	if name == "employees":
+		engine.reapply_open_payroll_settings(ctx.state)
 	ctx.audit("update", module, name, record_id, "تعديل سجل %s" % name)
 	_commit(ctx)
 	return {"data": record, "message": "تم الحفظ بنجاح"}
@@ -3984,6 +4253,10 @@ def collection_update(ctx, name, record_id):
 
 @route("DELETE", r"/collections/(?P<name>[^/]+)/(?P<record_id>[^/]+)")
 def collection_delete(ctx, name, record_id):
+	if name in NOTES_COLLECTIONS:
+		raise ApiError("لا يمكن حذف سجلات الملاحظات نهائيًا — استخدم واجهة الملاحظات وخيار الإلغاء مع السبب", 403)
+	if name in CONTROL_COLLECTIONS or name in CONTROL_WRITE_COLLECTIONS:
+		raise ApiError("لا يمكن الحذف النهائي — استخدم الإلغاء مع تسجيل السبب", 403)
 	module, scope = _collection_permissions(name)
 	if not module:
 		raise ApiError("المجموعة غير موجودة", 404)
@@ -4050,6 +4323,23 @@ def _normalize_record(name, payload, existing=None):
 		for key in ("baseSalary", "wage", "leaveBalance", "gosiBase"):
 			if copy_payload.get(key) not in (None, ""):
 				copy_payload[key] = num(copy_payload[key])
+		# [إضافة 2026-12-28] الحقول المحسوبة للعرض فقط — لا تُخزَّن مع سجل الموظف
+		for key in ("totalSalary", "allowancesTotal", "dailyWage", "hourlyWage", "effectivePayrollSettings",
+		            "calculationBasisLabel", "wageBasis", "workMinutesPerDay"):
+			copy_payload.pop(key, None)
+		# طريقة الاحتساب: gross (إجمالي الراتب — الافتراضي) أو base (الراتب الأساسي)
+		if "calculationBasis" in copy_payload or not existing:
+			basis = str(copy_payload.get("calculationBasis") or "gross").strip().lower()
+			copy_payload["calculationBasis"] = basis if basis in ("gross", "base") else "gross"
+		if "payrollOverrides" in copy_payload and isinstance(copy_payload.get("payrollOverrides"), str):
+			text = copy_payload["payrollOverrides"].strip()
+			if not text:
+				copy_payload["payrollOverrides"] = {}
+			else:
+				try:
+					copy_payload["payrollOverrides"] = json.loads(text)
+				except Exception:
+					raise ApiError("صيغة تخصيصات إعدادات الرواتب غير صحيحة")
 	return copy_payload
 
 
@@ -4071,6 +4361,38 @@ def _validate_record(state, name, record, existing_id=None):
 			raise ApiError("الراتب لا يمكن أن يكون سالبًا")
 		if record.get("joinDate") and record.get("terminationDate") and record["terminationDate"] < record["joinDate"]:
 			raise ApiError("تاريخ نهاية الخدمة قبل تاريخ التعيين")
+		# [إضافة 2026-12-28] التحقق من طريقة الاحتساب وتخصيصات إعدادات الرواتب للموظف
+		# لا نضيف calculationBasis للتحديث الجزئي غير المرسل حتى لا تُستبدل طريقة الموظف الحالية بالافتراضي
+		if "calculationBasis" in record:
+			if record.get("calculationBasis") not in ("gross", "base"):
+				record["calculationBasis"] = "gross"
+		elif not existing_id:
+			record["calculationBasis"] = "gross"
+		if "payrollOverrides" in record:
+			raw = record.get("payrollOverrides")
+			if raw is None:
+				raw = {}
+			if isinstance(raw, str):
+				text = raw.strip()
+				if not text:
+					raw = {}
+				else:
+					try:
+						raw = json.loads(text)
+					except Exception:
+						raise ApiError("صيغة تخصيصات إعدادات الرواتب غير صحيحة")
+			if not isinstance(raw, dict):
+				raise ApiError("تخصيصات إعدادات الرواتب يجب أن تكون كائنًا")
+			try:
+				normalized = engine.normalize_payroll_overrides(raw, global_ps=state.get("payrollSettings") or {})
+			except ValueError as exc:
+				raise ApiError(str(exc))
+			for key, value in normalized.items():
+				if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+					raise ApiError("قيمة %s في تخصيصات إعدادات الرواتب لا يمكن أن تكون سالبة" % key)
+			if "workMinutesPerDay" in normalized and num(normalized["workMinutesPerDay"]) <= 0:
+				raise ApiError("دقائق العمل اليومية يجب أن تكون أكبر من صفر")
+			record["payrollOverrides"] = normalized
 	if name == "users":
 		if not record.get("name"):
 			raise ApiError("اسم المستخدم مطلوب")
@@ -5136,6 +5458,324 @@ def archive_export(ctx):
 	return _download(files.build_xlsx(columns, mapped, "الأرشيف"), "archive-%s.xlsx" % time.strftime("%Y%m%d-%H%M%S"))
 
 
+# ═════════ نافذة الملاحظات (إضافة 2026-12-26) ═════════
+# جميع المسارات تمر عبر notes.py الذي يطبق الصلاحيات والتحقق على الخادم
+# ويمنع الحذف النهائي ويولّد الأرقام ذرياً في قاعدة البيانات.
+def _notes_guard(fn):
+	def inner(*args, **kwargs):
+		try:
+			return fn(*args, **kwargs)
+		except notes.NotesError as exc:
+			raise ApiError(exc.message, exc.status)
+	return inner
+
+
+# [إضافة 2026-12-26] قائمة الملاحظات مع البحث والفلاتر والنطاق (نشط/أرشيف/مسودات)
+@route("GET", r"/notes", permission=("notes", "view"))
+def notes_list(ctx):
+	return notes.list_notes(ctx.state, ctx.user, ctx.query)
+
+
+@route("GET", r"/notes/meta", permission=("notes", "view"))
+def notes_meta(ctx):
+	return notes.meta(ctx.state, ctx.user)
+
+
+@route("GET", r"/notes/alerts", permission=("notes", "view"))
+def notes_alerts(ctx):
+	return {"data": notes.list_alerts(ctx.state, ctx.user)}
+
+
+@route("GET", r"/notes/log", permission=("notes", "view"))
+def notes_log(ctx):
+	return notes.list_log(ctx.state, ctx.query)
+
+
+@route("GET", r"/notes/messages", permission=("notes", "view"))
+def notes_messages(ctx):
+	return notes.list_messages(ctx.state, ctx.query)
+
+
+@route("GET", r"/notes/my")
+def notes_my(ctx):
+	# الموظف يرى فقط الملاحظات الموجهة إليه صراحةً — لا صلاحية ضمنية لأي ملاحظة
+	return notes.my_notes(ctx.state, ctx.user)
+
+
+@route("GET", r"/notes/shared/(?P<token>[^/]+)")
+@_notes_guard
+def notes_shared(ctx, token):
+	# رابط آمن للموظف الموجّهة إليه الملاحظة — يشترط تسجيل الدخول بحساب الموظف نفسه
+	return notes.shared_note(ctx.state, ctx.user, token)
+
+
+@route("GET", r"/notes/file/(?P<stored_name>[^/]+)")
+@_notes_guard
+def notes_file(ctx, stored_name):
+	result = notes.file_for_user(ctx.state, stored_name, ctx.user)
+	return _download(result["content"], result["fileName"])
+
+
+@route("POST", r"/notes/upload")
+@_notes_guard
+def notes_upload(ctx):
+	if not (has_permission(ctx.user, "notes", "add") or has_permission(ctx.user, "notes", "edit")):
+		raise ApiError("لا تملك صلاحية رفع مرفقات الملاحظات", 403)
+	uploaded = ctx.body.get("__file") or {}
+	content = uploaded.get("content")
+	if not content:
+		raise ApiError("لم يتم اختيار ملف")
+	meta = notes.save_file(content, uploaded.get("filename") or "file", uploaded.get("mime") or "", ctx.user)
+	return {"data": meta, "message": "تم رفع الملف"}
+
+
+@route("POST", r"/notes/types", permission=("notes", "edit"))
+@_notes_guard
+def notes_type_create(ctx):
+	result = notes.save_type(ctx, ctx.body)
+	message = result.pop("message", "تم حفظ نوع الملاحظة")
+	return {"data": result, "message": message}
+
+
+@route("PUT", r"/notes/types/(?P<type_id>[^/]+)", permission=("notes", "edit"))
+@_notes_guard
+def notes_type_update(ctx, type_id):
+	result = notes.save_type(ctx, ctx.body, type_id)
+	message = result.pop("message", "تم حفظ نوع الملاحظة")
+	return {"data": result, "message": message}
+
+
+@route("DELETE", r"/notes/types/(?P<type_id>[^/]+)", permission=("notes", "edit"))
+@_notes_guard
+def notes_type_delete(ctx, type_id):
+	# ممنوع الحذف دائمًا — الإيقاف فقط يحفظ السجلات القديمة
+	notes.delete_type(ctx, type_id)
+	return {"ok": True}
+
+
+@route("PUT", r"/notes/settings", permission=("notes", "edit"))
+@_notes_guard
+def notes_settings_update(ctx):
+	return notes.update_settings(ctx, ctx.body)
+
+
+@route("POST", r"/notes/messages/(?P<msg_id>[^/]+)/retry", permission=("notes", "edit"))
+@_notes_guard
+def notes_message_retry(ctx, msg_id):
+	return notes.retry_message(ctx, msg_id)
+
+
+@route("POST", r"/notes/reports/run", permission=("notes", "view"))
+@_notes_guard
+def notes_report_run(ctx):
+	report = notes.run_report(ctx.state, ctx.body.get("report"), ctx.body.get("filters") or {})
+	return {"data": report}
+
+
+@route("POST", r"/notes/reports/export", permission=("notes", "view"))
+@_notes_guard
+def notes_report_export(ctx):
+	report = notes.run_report(ctx.state, ctx.body.get("report"), ctx.body.get("filters") or {})
+	columns = [{"key": c["key"], "label": c["label"]} for c in report["columns"]]
+	stamp = time.strftime("%Y%m%d-%H%M%S")
+	if str(ctx.body.get("format") or "xlsx").lower() in ("csv",):
+		content = files.build_csv(columns, report["rows"])
+		return _download(content, "notes-%s-%s.csv" % (report["id"], stamp))
+	content = files.build_xlsx(columns, report["rows"], report["name"] or "تقرير الملاحظات")
+	return _download(content, "notes-%s-%s.xlsx" % (report["id"], stamp))
+
+
+@route("POST", r"/notes", permission=("notes", "add"))
+@_notes_guard
+def notes_create(ctx):
+	result = notes.create_note(ctx, ctx.body)
+	is_draft = result.get("status") == "draft"
+	return {"data": result, "message": "تم حفظ المسودة" if is_draft else "تم حفظ الملاحظة وتوليد رقمها"}
+
+
+@route("GET", r"/notes/(?P<note_id>[^/]+)", permission=("notes", "view"))
+@_notes_guard
+def notes_get(ctx, note_id):
+	return {"data": notes.note_detail(ctx.state, note_id, ctx.user)}
+
+
+@route("PUT", r"/notes/(?P<note_id>[^/]+)", permission=("notes", "edit"))
+@_notes_guard
+def notes_update(ctx, note_id):
+	result = notes.update_draft(ctx, note_id, ctx.body)
+	return {"data": result, "message": "تم حفظ المسودة"}
+
+
+@route("POST", r"/notes/(?P<note_id>[^/]+)/finalize", permission=("notes", "edit"))
+@_notes_guard
+def notes_finalize(ctx, note_id):
+	result = notes.finalize_draft(ctx, note_id, ctx.body)
+	return {"data": result, "message": "تم حفظ الملاحظة وتوليد رقمها"}
+
+
+@route("POST", r"/notes/(?P<note_id>[^/]+)/status", permission=("notes", "edit"))
+@_notes_guard
+def notes_status(ctx, note_id):
+	result = notes.change_status(ctx, note_id, ctx.body)
+	return {"data": result, "message": "تم تغيير حالة الملاحظة إلى: %s" % (result.get("statusLabel") or "")}
+
+
+@route("POST", r"/notes/(?P<note_id>[^/]+)/cancel", permission=("notes", "edit"))
+@_notes_guard
+def notes_cancel(ctx, note_id):
+	result = notes.cancel_note(ctx, note_id, ctx.body)
+	return {"data": result, "message": "تم إلغاء الملاحظة ونقلها إلى الأرشيف المغلق"}
+
+
+@route("POST", r"/notes/(?P<note_id>[^/]+)/direct", permission=("notes", "edit"))
+@_notes_guard
+def notes_direct(ctx, note_id):
+	return notes.direct_note(ctx, note_id, ctx.body)
+
+
+@route("DELETE", r"/notes/(?P<note_id>[^/]+)", permission=("notes", "edit"))
+@_notes_guard
+def notes_delete(ctx, note_id):
+	notes.delete_note(ctx, note_id)
+	return {"ok": True}
+
+
+# ═════════ نوافذ المخالفات والمتغيرات المالية والتعميمات والحوافز (إضافة 2026-12-26) ═════════
+def _control_guard(fn):
+	def inner(*args, **kwargs):
+		try:
+			return fn(*args, **kwargs)
+		except control.ControlError as exc:
+			raise ApiError(exc.message, exc.status)
+	return inner
+
+
+@route("GET", r"/control/meta")
+@_control_guard
+def control_meta(ctx):
+	return control.meta(ctx.state, ctx.user, ctx.query.get("kind"))
+
+
+@route("GET", r"/control/list")
+@_control_guard
+def control_list(ctx):
+	return control.list_records(ctx.state, ctx.user, ctx.query.get("kind"), ctx.query)
+
+
+@route("GET", r"/control/file/(?P<stored_name>[^/]+)")
+@_control_guard
+def control_file(ctx, stored_name):
+	result = control.file_for_user(ctx.state, stored_name, ctx.user)
+	return _download(result["content"], result["fileName"])
+
+
+@route("GET", r"/control/my/circulars")
+@_control_guard
+def control_my_circulars(ctx):
+	return control.my_circulars(ctx.state, ctx.user)
+
+
+@route("POST", r"/control/my/circulars/(?P<circ_id>[^/]+)/ack")
+@_control_guard
+def control_my_circular_ack(ctx, circ_id):
+	return control.ack_circular(ctx, circ_id, ctx.body)
+
+
+@route("POST", r"/control/upload")
+@_control_guard
+def control_upload(ctx):
+	kind = str(ctx.body.get("kind") or "").strip()
+	if kind not in control.KINDS:
+		raise ApiError("النافذة المطلوبة غير صحيحة", 404)
+	if not control.can_upload(kind, ctx.user):
+		raise ApiError("لا تملك صلاحية رفع مرفقات هذه النافذة", 403)
+	uploaded = ctx.body.get("__file") or {}
+	content = uploaded.get("content")
+	if not content:
+		raise ApiError("لم يتم اختيار ملف")
+	meta = control.save_file(content, uploaded.get("filename") or "file", uploaded.get("mime") or "", ctx.user)
+	return {"data": meta, "message": "تم رفع الملف"}
+
+
+@route("POST", r"/control/(?P<kind>violations|variables|circulars|incentives)/types")
+@_control_guard
+def control_type_create(ctx, kind):
+	return control.save_type(ctx, kind, ctx.body)
+
+
+@route("PUT", r"/control/(?P<kind>violations|variables|circulars|incentives)/types/(?P<type_id>[^/]+)")
+@_control_guard
+def control_type_update(ctx, kind, type_id):
+	return control.save_type(ctx, kind, ctx.body, type_id)
+
+
+@route("DELETE", r"/control/(?P<kind>violations|variables|circulars|incentives)/types/(?P<type_id>[^/]+)")
+@_control_guard
+def control_type_delete(ctx, kind, type_id):
+	control.delete_type(ctx, kind, type_id)
+	return {"ok": True}
+
+
+@route("GET", r"/control/(?P<kind>violations|variables|circulars|incentives)/(?P<rec_id>[^/]+)")
+@_control_guard
+def control_detail(ctx, kind, rec_id):
+	return {"data": control.detail(ctx.state, ctx.user, kind, rec_id)}
+
+
+@route("POST", r"/control/(?P<kind>violations|variables|circulars|incentives)/(?P<rec_id>[^/]+)/(?P<action>[a-z_]+)")
+@_control_guard
+def control_action(ctx, kind, rec_id, action):
+	return control.action_record(ctx, kind, rec_id, action, ctx.body)
+
+
+@route("POST", r"/control/(?P<kind>violations|variables|circulars|incentives)")
+@_control_guard
+def control_create(ctx, kind):
+	result = control.create_record(ctx, kind, ctx.body)
+	return {"data": result, "message": "تم حفظ السجل"}
+
+
+@route("PUT", r"/control/(?P<kind>violations|variables|circulars|incentives)/(?P<rec_id>[^/]+)")
+@_control_guard
+def control_update(ctx, kind, rec_id):
+	result = control.update_record(ctx, kind, rec_id, ctx.body)
+	return {"data": result, "message": "تم حفظ السجل"}
+
+
+@route("DELETE", r"/control/(?P<kind>violations|variables|circulars|incentives)/(?P<rec_id>[^/]+)")
+@_control_guard
+def control_delete(ctx, kind, rec_id):
+	control.delete_record(ctx, kind, rec_id)
+	return {"ok": True}
+
+
+# [إضافة 2026-12-28] تدقيق محاولات الوصول المرفوضة (403) والأخطاء الداخلية (500)
+# دون حفظ أي تعديلات جزئية كانت في ذاكرة الطلب: تُقرأ الحالة من قاعدة البيانات مباشرة.
+def _audit_failed_request(ctx, action, module, details):
+	try:
+		fresh = store.defaults_clone()
+		docs = store._read_docs()
+		for key in store.COLLECTIONS:
+			if docs.get(key) is not None:
+				fresh[key] = docs[key]
+		user = ctx.user or {}
+		ip = getattr(frappe.local, "request", None) and frappe.local.request.remote_addr or ""
+		engine.add_audit(fresh, {
+			"userId": user.get("id") or "", "userName": user.get("name") or "غير معروف",
+			"action": action, "module": module, "collection": "", "recordId": "",
+			"details": details, "ip": ip,
+		})
+		store.save(fresh)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "TageepHR audit failed request")
+
+
+def _module_from_path(path, fallback=""):
+	segment = (path or "").strip("/").split("/")[0] if path else ""
+	return {"auth": "users", "collections": "system", "reports": "reports", "control": "compensation"}.get(
+		segment, fallback or segment or "system")
+
+
 # ═════════ المُوزّع ═════════
 @frappe.whitelist(allow_guest=True)
 def dispatch(path=None):
@@ -5156,7 +5796,9 @@ def dispatch(path=None):
 				body[key] = value
 			for key in (request.files or {}):
 				uploaded = request.files[key]
-				body["__file"] = {"filename": uploaded.filename or "", "content": uploaded.read()}
+				# [تعديل 2026-12-26] تمرير نوع الملف (MIME) للتحقق من الصور والتسجيلات الصوتية ورفض الفيديو
+				body["__file"] = {"filename": uploaded.filename or "", "content": uploaded.read(),
+				                  "mime": getattr(uploaded, "content_type", "") or getattr(uploaded, "mimetype", "") or ""}
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "TageepHR multipart")
 		try:
@@ -5183,6 +5825,7 @@ def dispatch(path=None):
 
 	state = store.load_state()
 	ctx = Ctx(method, path, body, query, state)
+	route_module = ""
 
 	try:
 		for route_method, pattern, handler, needs_auth, permission in ROUTES:
@@ -5191,6 +5834,8 @@ def dispatch(path=None):
 			match = pattern.match(path)
 			if not match:
 				continue
+			if permission:
+				route_module = permission[0]
 			if needs_auth:
 				_current_user(ctx)
 			# [تعطيل 2026-12-22] فحص الصلاحية القديم بدون نطاق التبويب
@@ -5208,10 +5853,15 @@ def dispatch(path=None):
 		raise ApiError("المسار غير موجود", 404)
 	except ApiError as exc:
 		frappe.local.response["http_status_code"] = exc.status
+		if exc.status == 403:
+			_audit_failed_request(ctx, "forbidden", _module_from_path(path, route_module),
+			                      "محاولة وصول مرفوضة: %s %s — %s" % (method, path[:180], exc.message))
 		return {"__error": exc.message, "status": exc.status}
 	except Exception as exc:
 		frappe.log_error(frappe.get_traceback(), "TageepHR API %s %s" % (method, path))
 		frappe.local.response["http_status_code"] = 500
+		_audit_failed_request(ctx, "server_error", _module_from_path(path, route_module),
+		                      "خطأ في تنفيذ: %s %s — %s" % (method, path[:180], str(exc)[:200]))
 		return {"__error": str(exc)[:300], "status": 500}
 
 

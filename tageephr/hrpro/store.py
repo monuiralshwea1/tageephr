@@ -20,8 +20,12 @@ import zlib
 
 import frappe
 
-from .defaults import (COLLECTIONS, DEFAULT_ARCHIVE_CATEGORIES, DEFAULT_LEAVE_POLICY, DEFAULT_LEAVE_TYPES,
-                       DEFAULT_DOCUMENT_TYPES, DEFAULT_PAYROLL_SETTINGS, DEFAULT_SETTINGS, defaults_clone)
+from .defaults import (COLLECTIONS, DEFAULT_ARCHIVE_CATEGORIES, DEFAULT_CIRCULAR_TYPES,
+                       DEFAULT_CONTROL_SETTINGS, DEFAULT_INCENTIVE_TYPES,
+                       DEFAULT_LEAVE_POLICY, DEFAULT_LEAVE_TYPES,
+                       DEFAULT_DOCUMENT_TYPES, DEFAULT_NOTE_SETTINGS, DEFAULT_NOTE_TYPES,
+                       DEFAULT_PAYROLL_SETTINGS, DEFAULT_SETTINGS, DEFAULT_VARIABLE_TYPES,
+                       DEFAULT_VIOLATION_DEGREES, defaults_clone)
 
 TABLE = "tabTageephr State"
 _SECRET_KEY = "__secret"
@@ -132,10 +136,31 @@ def load_state() -> dict:
 		state["documentTypes"] = json.loads(json.dumps(DEFAULT_DOCUMENT_TYPES))
 	if not state.get("archiveCategories"):
 		state["archiveCategories"] = json.loads(json.dumps(DEFAULT_ARCHIVE_CATEGORIES))
+	# [إضافة 2026-12-26] تهيئة أنواع وإعدادات نافذة الملاحظات تلقائيًا دون المساس بالبيانات المحفوظة
+	if not state.get("noteTypes"):
+		state["noteTypes"] = json.loads(json.dumps(DEFAULT_NOTE_TYPES))
+	state["settings"]["notes"] = {**DEFAULT_NOTE_SETTINGS, **((state["settings"].get("notes") or {}))}
+	state["settings"]["notes"]["smsSenderName"] = "TShahathiEx"
 	if not state["settings"].get("attendanceStartDate"):
 		from .utils import today_iso
 
 		state["settings"]["attendanceStartDate"] = today_iso()
+
+	# [إضافة 2026-12-26] وضع علامة إصدار لبيانات الملاحظات الجديدة لتُحفظ مرة واحدة دون كتابة عند كل تحميل
+	if not state["settings"].get("notesSchemaVersion"):
+		state["settings"]["notesSchemaVersion"] = "2026-12-26"
+	# [إضافة 2026-12-26] تهيئة أنواع وإعدادات المخالفات والمتغيرات والتعميمات والحوافز تلقائيًا
+	if not state.get("violationDegrees"):
+		state["violationDegrees"] = json.loads(json.dumps(DEFAULT_VIOLATION_DEGREES))
+	if not state.get("variableTypes"):
+		state["variableTypes"] = json.loads(json.dumps(DEFAULT_VARIABLE_TYPES))
+	if not state.get("circularTypes"):
+		state["circularTypes"] = json.loads(json.dumps(DEFAULT_CIRCULAR_TYPES))
+	if not state.get("incentiveTypes"):
+		state["incentiveTypes"] = json.loads(json.dumps(DEFAULT_INCENTIVE_TYPES))
+	state["settings"]["control"] = {**DEFAULT_CONTROL_SETTINGS, **((state["settings"].get("control") or {}))}
+	state["settings"]["control"]["smsSenderName"] = "TShahathiEx"
+	state["settings"]["control"]["gatewayConnected"] = False
 
 	# [إضافة 2026-12-25] تحديث سجلات الحضور تلقائيًا عند تغيّر نسخة قواعد الحضور
 	_auto_refresh_attendance(state)

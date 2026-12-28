@@ -1,10 +1,12 @@
 """محرك الموارد البشرية — منقول من hrpro/src/hr-engine.js."""
 from __future__ import annotations
 
+import json
 import math
 import time
 from datetime import datetime
 
+from .defaults import DEFAULT_PAYROLL_SETTINGS
 from .utils import (
 	add_days, date_only, days_between, each_date, is_workday, js_day_of_week, month_range,
 	num, parse_time_to_minutes, round2, today_iso, uid, working_dates,
@@ -16,7 +18,7 @@ LEAVE_STATUS_LABELS = {
 	"missing_punch": "بصمة ناقصة", "remote": "عمل عن بعد", "future": "لم يحن بعد",
 }
 
-CORRECTION_TYPES = ["present", "late", "half_day", "absent", "leave", "remote"]
+CORRECTION_TYPES = ["present", "late", "half_day", "absent", "leave", "remote", "task", "missing_punch", "weekend", "holiday"]
 
 # طرق تأكيد الحضور المتاحة لكل موظف (device = بصمة الجهاز الافتراضية)
 CONFIRM_MODES = ("device", "both", "self", "none")
@@ -258,7 +260,7 @@ def _period_match(times, start, end):
 # (الكود الأصلي كان يعتبرها «بصمة ناقصة» أو غير غائبة). التعديل موضح داخل الدالة.
 def period_slots(state, shift, times, employee=None):
 	"""توزيع بصمات اليوم على فترات الدوام: دخول/خروج/تأخير/انصراف مبكر وحالة كل فترة."""
-	settings = settings_grace(state)
+	settings = settings_grace(state, employee)
 	periods = shift_periods(shift)
 	# [إضافة 2026-12-25] هل الموظف ملزم ببصمتي الدخول والخروج؟
 	needs_punches = punches_required_for(employee)
@@ -362,7 +364,7 @@ def period_slots(state, shift, times, employee=None):
 	return slots
 
 
-def period_weights(state, period, required, confirm_required=True):
+def period_weights(state, period, required, confirm_required=True, employee=None):
 	"""أوزان بصمات الفترة كنسبة من حصة الفترة: (دخول، خروج، تأكيد).
 
 	الافتراضي في الدوام ذي الفترتين: 0.38 دخول + 0.38 خروج + 0.24 تأكيد من حصة
@@ -370,7 +372,7 @@ def period_weights(state, period, required, confirm_required=True):
 	تأكيدًا — أو كان الموظف غير ملزم ببصمة التأكيد — يُعاد توزيع وزن التأكيد على
 	الدخول والخروج (50% لكل منهما) فلا يُخصم منه شيء لأجلها.
 	"""
-	ps = state.get("payrollSettings") or {}
+	ps = employee_payroll_settings(state, employee) if employee else _global_payroll_settings(state)
 	if not required or not confirm_required:
 		return 0.5, 0.5, 0.0
 	w_in = max(0.0, num(ps.get("periodPunchWeightEntry"), 38)) / 100.0
@@ -453,7 +455,7 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 			# لا حد غياب مضبوط: يُقبل الدخول حتى نهاية الفترة دون اعتباره غيابًا
 			late_boundary = max(on_time, period["end"])
 			accept_until = late_boundary
-		w_in, w_out, w_conf = period_weights(state, period, required, confirm_required)
+		w_in, w_out, w_conf = period_weights(state, period, required, confirm_required, employee)
 		# بصمة التأكيد: نافذة مستقلة (بداية/نهاية/سماح) ولا تُحسب بصمة دخول أو خروج
 		confirm_punch, confirm_late = _confirm_punch(period, matched) if confirm_required else (None, 0)
 		explicit_confirm = period.get("confirmStart") is not None and period.get("confirmEnd") is not None
@@ -538,13 +540,41 @@ def attach_shift_periods(state, rows, frm=None, to=None):
 		item["shiftName"] = shift.get("name") or ""
 		times = punch_index.get("%s|%s" % (row.get("empId"), row.get("date")), set())
 		item["shiftPeriods"] = period_slots(state, shift, times, emp)
+		# [إضافة 2026-12-28] أوقات الدوام الفعلية للعرض والمعالجة: أول حضور وآخر انصراف للفترات.
+		if item["shiftPeriods"]:
+			item["shiftCheckIn"] = str(item["shiftPeriods"][0].get("startTime") or "").strip()
+			item["shiftCheckOut"] = str(item["shiftPeriods"][-1].get("endTime") or "").strip()
+		else:
+			item["shiftCheckIn"] = ""
+			item["shiftCheckOut"] = ""
 		# [إضافة 2026-12-25] أيام الإجازة والعطل والتصحيحات ليست غياب فترات:
 		# لا نضع عليها حالة «غائب» في الفترات المعروضة للتقارير والواجهة.
 		row_status = row.get("status")
+		correction = approved_correction_for_date(state, row.get("empId"), row.get("date"))
 		if row.get("source") in ("correction", "followup", "leave") or row_status in (
 				"leave", "holiday", "weekend", "future", "not_tracked"):
 			neutral_label = LEAVE_STATUS_LABELS.get(row_status, "تصحيح" if row.get("source") == "correction" else "")
+			period_name = str((correction or {}).get("periodName") or "").strip()
+			status_value = correction_type(correction) if correction else row_status
+			if status_value == "task":
+				neutral_label = "مهمة"
+			elif status_value == "remote":
+				neutral_label = "عمل عن بعد"
+			elif status_value == "missing_punch":
+				neutral_label = "بصمة ناقصة"
+			elif status_value == "weekend":
+				neutral_label = "عطلة أسبوعية"
+			elif status_value == "holiday":
+				neutral_label = "عطلة رسمية"
+			elif status_value == "present":
+				neutral_label = "حاضر"
+			elif status_value == "absent":
+				neutral_label = "غياب"
+			elif status_value == "half_day":
+				neutral_label = "نصف يوم"
 			for slot in item["shiftPeriods"]:
+				if period_name and period_name not in str(slot.get("name") or ""):
+					continue
 				slot.update({"absent": False, "absentReason": "", "lateMinutes": 0,
 				             "earlyMinutes": 0, "status": "other" if neutral_label else "",
 				             "statusLabel": neutral_label})
@@ -556,9 +586,9 @@ def holiday_set(state):
 	return {date_only(h.get("date") if isinstance(h, dict) else h) for h in (state.get("holidays") or [])}
 
 
-def settings_grace(state):
+def settings_grace(state, employee=None):
 	s = state.get("settings") or {}
-	ps = state.get("payrollSettings") or {}
+	ps = employee_payroll_settings(state, employee) if employee else _global_payroll_settings(state)
 	return {
 		"grace": num(s.get("gracePeriodMinutes"), 15),
 		"earlyGrace": num(s.get("earlyDepartureGraceMinutes"), 15),
@@ -670,7 +700,8 @@ def _hhmm(minutes, wrap=False):
 # ───────────────────────── محرك الحضور ─────────────────────────
 def compute_day(state, employee, day, punch_records, options=None):
 	options = options or {}
-	g = settings_grace(state)
+	emp_ps = employee_payroll_settings(state, employee)
+	g = settings_grace(state, employee)
 	holidays = options.get("holidaySet") or holiday_set(state)
 	info = shift_info(find_shift(state, employee))
 	grace_min = info["first"]["graceMinutes"] if info and info["first"]["graceMinutes"] is not None else g["grace"]
@@ -862,7 +893,7 @@ def compute_day(state, employee, day, punch_records, options=None):
 	overtime_minutes = 0
 	# [تعديل 2026-12-25] الحساب الآن يصل هنا أحيانًا بلا بصمة خروج (بصمة واحدة)،
 	# فلا يُضاف إضافي بلا بصمة خروج.
-	if num((state.get("payrollSettings") or {}).get("overtimeEnabled"), 1) and check_out is not None:
+	if emp_ps.get("overtimeEnabled") is not False and check_out is not None:
 		extra = 0
 		if info:
 			if g["overtimeEarly"]:
@@ -1263,7 +1294,6 @@ def run_late_conversion(state, options=None):
 	range_ = month_range(year, month)
 	policy = state.get("leavePolicy") or {}
 	conv = policy.get("lateConversion") or {}
-	ps = state.get("payrollSettings") or {}
 	if conv.get("enabled") is False:
 		return {"skipped": True, "message": "تحويل التأخير إلى إجازات غير مفعّل في الإعدادات", "conversions": []}
 
@@ -1271,7 +1301,6 @@ def run_late_conversion(state, options=None):
 
 	threshold = num(conv.get("thresholdMinutes"), 120)
 	max_hours = num(conv.get("maxHoursPerMonth"), 0)
-	work_minutes = num(ps.get("workMinutesPerDay"), 480)
 	count_early = bool(conv.get("countEarlyDeparture"))
 	conversions = []
 	leave_types = state.get("leaveTypes") or []
@@ -1298,7 +1327,13 @@ def run_late_conversion(state, options=None):
 		return num(row.get("lateMinutes")) + (num(row.get("earlyMinutes")) if count_early else 0)
 
 	min_daily = num(conv.get("minDailyLateMinutes"), 0)
+	selected_ids = set(options.get("employeeIds") or [])
+	selected_branch = str(options.get("branchId") or "").strip()
 	for emp in [e for e in state.get("employees") or [] if e.get("status") != "terminated"]:
+		if selected_ids and emp.get("id") not in selected_ids:
+			continue
+		if selected_branch and emp.get("branchId") != selected_branch:
+			continue
 		rows = [d for d in state.get("attendanceDaily") or [] if d.get("empId") == emp["id"] and d.get("date", "") >= range_["from"] and d.get("date", "") <= range_["to"]]
 		eligible = [d for d in rows if not d.get("convertedToLeave") and day_minutes(d) > 0 and day_minutes(d) >= min_daily]
 		late_minutes = sum(day_minutes(d) for d in eligible)
@@ -1310,10 +1345,13 @@ def run_late_conversion(state, options=None):
 		convertible = int(convertible)
 		if convertible <= 0:
 			continue
-		days = round2(convertible / work_minutes)
+		emp_work_minutes = num(employee_payroll_settings(state, emp).get("workMinutesPerDay"), 480) or 480
+		days = round2(convertible / emp_work_minutes)
 		if days <= 0:
 			continue
-		leave_type_id = (emp.get("lateConversionLeaveTypeId") if conv.get("employeeOverride") is not False else "") or default_type
+		leave_type_id = str(options.get("leaveTypeId") or "").strip() \
+			or (emp.get("lateConversionLeaveTypeId") if conv.get("employeeOverride") is not False else "") \
+			or default_type
 		leave_type = next((t for t in leave_types if t.get("id") == leave_type_id), {})
 		balance = ensure_balance(state, emp["id"], leave_type_id, year)
 		record = {
@@ -1377,8 +1415,176 @@ def deduction_amount(state, row, base_salary):
 	return _component_amount(state, row, base_salary, "deductionTypeId", "deductionTypes")
 
 
-def tax_for(state, gross):
-	ps = state.get("payrollSettings") or {}
+# ───── [إضافة 2026-12-28] إعدادات رواتب الموظف: وراثة إعدادات النظام مع إمكانية التخصيص ─────
+# كل مفاتيح إعدادات الرواتب قابلة للتخصيص على مستوى الموظف عبر كائن payrollOverrides الجزئي،
+# ثم تُدمج فوق إعدادات النظام الفعّالة عند أي حساب (كشف راتب، تقارير، نهاية خدمة...).
+PAYROLL_OVERRIDABLE_KEYS = tuple(DEFAULT_PAYROLL_SETTINGS.keys())
+PAYROLL_OVERRIDABLE_SET = set(PAYROLL_OVERRIDABLE_KEYS)
+
+
+def _global_payroll_settings(state):
+	return {**DEFAULT_PAYROLL_SETTINGS, **((state or {}).get("payrollSettings") or {})}
+
+
+def employee_payroll_settings(state, employee):
+	"""إعدادات الرواتب الفعّالة للموظف: إعدادات النظام + تخصيصات الموظف غير الفارغة."""
+	ps = _global_payroll_settings(state)
+	overrides = (employee or {}).get("payrollOverrides")
+	if isinstance(overrides, dict):
+		for key in PAYROLL_OVERRIDABLE_KEYS:
+			if key in overrides and overrides[key] not in (None, ""):
+				ps[key] = overrides[key]
+	return ps
+
+
+def _coerce_payroll_value(key, value):
+	"""تحويل قيمة تخصيص إلى نوعها الصحيح وفق نوع الإعداد العام؛ يرفع ValueError عند الخطأ."""
+	default = DEFAULT_PAYROLL_SETTINGS.get(key)
+	if isinstance(default, bool):
+		if isinstance(value, str):
+			text = value.strip().lower()
+			if text in ("1", "true", "on", "yes", "نعم"):
+				return True
+			if text in ("0", "false", "off", "no", "لا"):
+				return False
+			raise ValueError("قيمة غير صالحة للحقل %s" % key)
+		return bool(value)
+	if isinstance(default, (int, float)) and not isinstance(default, bool):
+		if isinstance(value, str):
+			value = value.strip().replace(",", "")
+		try:
+			number = float(value)
+		except (TypeError, ValueError):
+			raise ValueError("قيمة رقمية غير صالحة للحقل %s" % key)
+		if isinstance(default, int):
+			return int(round(number))
+		return number
+	if isinstance(default, list):
+		if isinstance(value, str):
+			text = value.strip()
+			if not text:
+				return []
+			try:
+				value = json.loads(text)
+			except Exception:
+				raise ValueError("صيغة شرائح الضريبة غير صحيحة (يجب أن تكون JSON)")
+		if not isinstance(value, list):
+			raise ValueError("صيغة شرائح الضريبة غير صحيحة (يجب أن تكون قائمة JSON)")
+		return value
+	return "" if value is None else str(value)
+
+
+def _payroll_values_equal(key, first, second):
+	default = DEFAULT_PAYROLL_SETTINGS.get(key)
+	if isinstance(default, list) or isinstance(first, list) or isinstance(second, list):
+		return json.dumps(first, sort_keys=True, ensure_ascii=False) == json.dumps(second, sort_keys=True, ensure_ascii=False)
+	if isinstance(default, bool):
+		return bool(first) == bool(second)
+	if isinstance(default, (int, float)) and not isinstance(default, bool):
+		try:
+			return abs(float(first) - float(second)) < 1e-9
+		except (TypeError, ValueError):
+			return False
+	return str("" if first is None else first) == str("" if second is None else second)
+
+
+def normalize_payroll_overrides(raw, global_ps=None, prune_equal=True):
+	"""تنظيف تخصيصات إعدادات الموظف: مفاتيح معروفة فقط، أنواع صحيحة، وحذف ما يساوي إعداد النظام.
+
+	حذف القيم المساوية لإعدادات النظام (أو الفارغة) يجعل الموظف يرث الإعداد العام ديناميكيًا
+	إذا تغيّر لاحقًا.
+	"""
+	if not isinstance(raw, dict):
+		return {}
+	reference = {**DEFAULT_PAYROLL_SETTINGS, **(global_ps or {})}
+	normalized = {}
+	for key in PAYROLL_OVERRIDABLE_KEYS:
+		if key not in raw:
+			continue
+		value = raw.get(key)
+		if value is None or value == "":
+			continue
+		value = _coerce_payroll_value(key, value)
+		if prune_equal and _payroll_values_equal(key, value, reference.get(key)):
+			continue
+		normalized[key] = value
+	return normalized
+
+
+def allowance_total_for(state, employee, day=None):
+	"""مجموع البدلات الفعّالة للموظف في تاريخ معيّن (النسبية تُحسب على الراتب الأساسي)."""
+	employee = employee or {}
+	day = date_only(day) or today_iso()
+	base_salary = num(employee.get("baseSalary"))
+	total = 0.0
+	for row in active_allowances(state, employee.get("id"), day):
+		amount = allowance_amount(state, row, base_salary)
+		if amount:
+			total += amount
+	return round2(total)
+
+
+def employee_total_salary(state, employee, day=None):
+	"""إجمالي الراتب = الراتب الأساسي + البدلات الفعّالة في التاريخ المحدد (افتراضيًا اليوم)."""
+	employee = employee or {}
+	return round2(num(employee.get("baseSalary")) + allowance_total_for(state, employee, day))
+
+
+def employee_calculation_basis(employee):
+	"""طريقة احتساب الأجر: gross (إجمالي الراتب، الافتراضي) أو base (الراتب الأساسي)."""
+	basis = str((employee or {}).get("calculationBasis") or "").strip().lower()
+	return basis if basis in ("gross", "base") else "gross"
+
+
+def employee_wage_basis(state, employee, day=None, total_salary=None):
+	"""وعاء احتساب الأجر اليومي والساعة ووعاء الخصومات النسبية حسب طريقة الاحتساب."""
+	employee = employee or {}
+	if employee_calculation_basis(employee) == "base":
+		return round2(num(employee.get("baseSalary")))
+	if total_salary is None:
+		total_salary = employee_total_salary(state, employee, day)
+	return round2(num(total_salary))
+
+
+def monthly_working_days(state, day=None):
+	"""عدد أيام العمل الفعلية لشهر التاريخ المحدد (بعد العطل الأسبوعية والرسمية)."""
+	day = date_only(day) or today_iso()
+	year, month = int(day[:4]), int(day[5:7])
+	range_ = month_range(year, month)
+	return len(working_dates(range_["from"], range_["to"], holiday_set(state), state.get("settings") or {}))
+
+
+def employee_wage_summary(state, employee, day=None, work_days=None):
+	"""ملخص أجور الموظف المعروض في الواجهات: الإجمالي واليومي والساعة وطريقة الاحتساب."""
+	employee = employee or {}
+	day = date_only(day) or today_iso()
+	ps = employee_payroll_settings(state, employee)
+	base = round2(num(employee.get("baseSalary")))
+	total = employee_total_salary(state, employee, day)
+	basis_name = employee_calculation_basis(employee)
+	wage_basis = base if basis_name == "base" else total
+	if ps.get("dailyWageBasis") == "working_days":
+		days = work_days if work_days is not None else monthly_working_days(state, day)
+		daily = wage_basis / days if days and days > 0 else wage_basis / 30.0
+	else:
+		daily = wage_basis / 30.0
+	work_minutes = num(ps.get("workMinutesPerDay"), 480) or 480
+	hourly = daily / (work_minutes / 60.0) if work_minutes else 0.0
+	return {
+		"baseSalary": base,
+		"totalSalary": total,
+		"allowancesTotal": round2(total - base),
+		"calculationBasis": basis_name,
+		"calculationBasisLabel": "على إجمالي الراتب" if basis_name == "gross" else "على الراتب الأساسي",
+		"wageBasis": round2(wage_basis),
+		"dailyWage": round2(daily),
+		"hourlyWage": round2(hourly),
+		"workMinutesPerDay": work_minutes,
+	}
+
+
+def tax_for(state, gross, ps=None):
+	ps = ps or _global_payroll_settings(state)
 	if not ps.get("taxEnabled"):
 		return 0
 	exempt = num(ps.get("taxExemptLimit"), 0)
@@ -1412,19 +1618,30 @@ def employee_in_period(employee, period):
 	return True
 
 
-def payroll_rates(state, employee, daily_wage=None):
-	"""الأجر اليومي وأجر الدقيقة وأجر الساعة وفق إعدادات الرواتب."""
-	ps = state.get("payrollSettings") or {}
+def payroll_rates(state, employee, daily_wage=None, day=None, work_days=None, ps=None):
+	"""الأجر اليومي وأجر الدقيقة وأجر الساعة وفق إعدادات الموظف الفعّالة.
+
+	- وعاء الأجر: إجمالي الراتب (أساسي + بدلات فعّالة) أو الأساسي حسب calculationBasis.
+	- الأجر اليومي: وعاء الأجر ÷ 30 أو ÷ أيام العمل وفق dailyWageBasis.
+	- أجر الساعة: الأجر اليومي ÷ (workMinutesPerDay ÷ 60).
+	"""
+	ps = ps or employee_payroll_settings(state, employee)
 	work_minutes = num(ps.get("workMinutesPerDay"), 480) or 480
 	if daily_wage is None:
-		daily_wage = num(employee.get("baseSalary")) / 30.0
+		day = date_only(day) or today_iso()
+		wage_basis = employee_wage_basis(state, employee, day)
+		if ps.get("dailyWageBasis") == "working_days":
+			days = work_days if work_days is not None else monthly_working_days(state, day)
+			daily_wage = wage_basis / days if days and days > 0 else wage_basis / 30.0
+		else:
+			daily_wage = wage_basis / 30.0
 	minute_rate = daily_wage / work_minutes if work_minutes else 0
 	return daily_wage, minute_rate, (minute_rate * 60)
 
 
-def late_deduction_amount(state, employee, minutes, minimum=None, daily_wage=None):
-	"""خصم دقائق التأخير/الانصراف المبكر وفق طريقة الخصم والمعامل في إعدادات الرواتب."""
-	ps = state.get("payrollSettings") or {}
+def late_deduction_amount(state, employee, minutes, minimum=None, daily_wage=None, day=None, work_days=None, ps=None):
+	"""خصم دقائق التأخير/الانصراف المبكر وفق إعدادات الموظف الفعّالة (النمط والمعامل والأجر)."""
+	ps = ps or employee_payroll_settings(state, employee)
 	minutes = num(minutes)
 	if minutes <= 0 or ps.get("lateDeductionMode") == "none":
 		return 0.0
@@ -1432,7 +1649,7 @@ def late_deduction_amount(state, employee, minutes, minimum=None, daily_wage=Non
 		minimum = num(ps.get("lateDeductionMinimumMinutes"), 1)
 	if minutes < minimum:
 		return 0.0
-	_daily, minute_rate, hourly_rate = payroll_rates(state, employee, daily_wage)
+	_daily, minute_rate, hourly_rate = payroll_rates(state, employee, daily_wage, day=day, work_days=work_days, ps=ps)
 	multiplier = num(ps.get("lateDeductionMultiplier"), 1)
 	if ps.get("lateDeductionMode") == "per_hour_block":
 		return round2(math.ceil(minutes / 60.0) * hourly_rate * multiplier)
@@ -1440,15 +1657,13 @@ def late_deduction_amount(state, employee, minutes, minimum=None, daily_wage=Non
 
 
 def compute_employee_payslip(state, employee, period):
-	ps = state.get("payrollSettings") or {}
+	# [تعديل 2026-12-28] إعدادات الرواتب الفعّالة للموظف (إعدادات النظام + تخصيصات الموظف)
+	ps = employee_payroll_settings(state, employee)
 	settings = state.get("settings") or {}
 	holidays = list(holiday_set(state))
 	work_days = len(working_dates(period["fromDate"], period["toDate"], holidays, settings))
 	base_salary = num(employee.get("baseSalary"))
-	daily_wage = base_salary / work_days if ps.get("dailyWageBasis") == "working_days" and work_days > 0 else base_salary / 30.0
-	work_minutes = num(ps.get("workMinutesPerDay"), 480)
-	minute_rate = daily_wage / work_minutes if work_minutes else 0
-	hourly_rate = daily_wage / (work_minutes / 60.0) if work_minutes else 0
+	calc_basis = employee_calculation_basis(employee)
 
 	eligible_days = work_days
 	if employee.get("joinDate") and date_only(employee["joinDate"]) > period["fromDate"]:
@@ -1484,6 +1699,18 @@ def compute_employee_payslip(state, employee, period):
 			insurance_allowances += amount
 
 	total_allowances = round2(total_allowances)
+	# [إضافة 2026-12-28] إجمالي الراتب ووعاء الأجر اليومي/الساعة والخصومات حسب طريقة الاحتساب:
+	# gross (الافتراضي) = الراتب الأساسي + البدلات الفعّالة، base = الراتب الأساسي وحده.
+	total_salary = round2(base_salary + total_allowances)
+	wage_basis = round2(base_salary if calc_basis == "base" else total_salary)
+	work_minutes = num(ps.get("workMinutesPerDay"), 480) or 480
+	if ps.get("dailyWageBasis") == "working_days" and work_days > 0:
+		daily_wage = wage_basis / work_days
+	else:
+		daily_wage = wage_basis / 30.0
+	minute_rate = daily_wage / work_minutes if work_minutes else 0
+	hourly_rate = daily_wage / (work_minutes / 60.0) if work_minutes else 0
+
 	incentives_total = 0.0
 	incentives_list = []
 	for inc in state.get("incentives") or []:
@@ -1496,6 +1723,32 @@ def compute_employee_payslip(state, employee, period):
 		incentives_total += num(inc.get("amount"))
 		incentives_list.append(inc)
 	incentives_total = round2(incentives_total)
+
+	# [إضافة 2026-12-26] المتغيرات المالية المعتمدة لشهر الكشف (خصومات وإضافات) — السلف المرتبطة تُستقطع من تبويب السلف
+	variable_additions_total = 0.0
+	variable_deductions_total = 0.0
+	financial_variables = []
+	for var in state.get("financialVariables") or []:
+		if var.get("employeeId") != employee["id"] or var.get("status") != "approved":
+			continue
+		if var.get("linkedAdvanceId"):
+			continue
+		if num(var.get("salaryMonth")) != num(period["month"]) or num(var.get("salaryYear")) != num(period["year"]):
+			continue
+		var_amount = num(var.get("amount"))
+		if var_amount <= 0:
+			continue
+		var_direction = var.get("direction") or "deduction"
+		if var_direction == "addition":
+			variable_additions_total += var_amount
+		else:
+			variable_deductions_total += var_amount
+		financial_variables.append({
+			"id": var.get("id"), "number": var.get("number") or "", "typeName": var.get("typeName") or "",
+			"direction": var_direction, "amount": round2(var_amount),
+		})
+	variable_additions_total = round2(variable_additions_total)
+	variable_deductions_total = round2(variable_deductions_total)
 
 	overtime_amount = 0.0
 	if ps.get("overtimeEnabled") is not False and overtime_minutes > 0 and not (ps.get("overtimeRequiresApproval") and employee.get("overtimeApproved") is not True):
@@ -1510,8 +1763,8 @@ def compute_employee_payslip(state, employee, period):
 	absence_deduction = round2(absent_portion * daily_wage * num(ps.get("absenceDeductionDays"), num(settings.get("absentDeductionDays"), 1)))
 	unpaid_leave_deduction = round2(unpaid_leave_days * daily_wage) if ps.get("unpaidLeaveDeduction") is not False else 0
 	half_day_deduction = round2(half_days * daily_wage * num(ps.get("halfDayDeductionFactor"), 0.5))
-	late_deduction = late_deduction_amount(state, employee, late_minutes, daily_wage=daily_wage)
-	early_deduction = late_deduction_amount(state, employee, early_minutes, minimum=0, daily_wage=daily_wage) if ps.get("earlyDeductionEnabled") is not False else 0
+	late_deduction = late_deduction_amount(state, employee, late_minutes, daily_wage=daily_wage, ps=ps)
+	early_deduction = late_deduction_amount(state, employee, early_minutes, minimum=0, daily_wage=daily_wage, ps=ps) if ps.get("earlyDeductionEnabled") is not False else 0
 	missing_portion = num(att.get("missingPortion"))
 	missing_punch_deduction = 0.0
 	if ps.get("missingPunchDeductionEnabled") is not False and missing_portion > 0:
@@ -1532,7 +1785,7 @@ def compute_employee_payslip(state, employee, period):
 	gosi_enabled = ps.get("gosiEnabled") is not False and employee.get("insuranceEligible") is not False
 	gosi_employee = round2(gosi_base * num(settings.get("gosiEmployeeRate"), 11) / 100.0) if gosi_enabled else 0
 	gosi_employer = round2(gosi_base * num(settings.get("gosiEmployerRate"), 11.75) / 100.0) if gosi_enabled else 0
-	tax = tax_for(state, basic_earning + total_allowances + incentives_total + overtime_amount + manual_additions)
+	tax = tax_for(state, basic_earning + total_allowances + incentives_total + variable_additions_total + overtime_amount + manual_additions, ps=ps)
 
 	advance_deduction = 0.0
 	advance_ids = []
@@ -1569,17 +1822,19 @@ def compute_employee_payslip(state, employee, period):
 	other_deductions = 0.0
 	for row in active_deductions(state, employee["id"], period["toDate"]):
 		type_row = next((t for t in state.get("deductionTypes") or [] if t.get("id") == row.get("deductionTypeId")), {})
-		amount = deduction_amount(state, row, base_salary)
+		# [تعديل 2026-12-28] خصومات الموظف النسبية تُحسب على وعاء الأجر حسب طريقة الاحتساب (إجمالي/أساسي)
+		amount = deduction_amount(state, row, wage_basis)
 		if not amount:
 			continue
 		other_list.append({"id": row.get("id"), "name": type_row.get("name") or row.get("name") or "خصم", "amount": amount})
 		other_deductions += amount
 	other_deductions = round2(other_deductions)
 
-	gross = round2(basic_earning + total_allowances + incentives_total + overtime_amount + manual_additions)
+	gross = round2(basic_earning + total_allowances + incentives_total + variable_additions_total + overtime_amount + manual_additions)
 	total_deductions = round2(absence_deduction + unpaid_leave_deduction + half_day_deduction + late_deduction + early_deduction
 	                          + missing_punch_deduction
-	                          + gosi_employee + tax + advance_deduction + loan_deduction + other_deductions + manual_deductions)
+	                          + gosi_employee + tax + advance_deduction + loan_deduction + other_deductions + manual_deductions
+	                          + variable_deductions_total)
 	cap_percent = num(ps.get("maxDeductionPercentOfGross"), 0)
 	if cap_percent > 0 and gross > 0 and total_deductions > gross * cap_percent / 100.0:
 		total_deductions = round2(gross * cap_percent / 100.0)
@@ -1591,6 +1846,9 @@ def compute_employee_payslip(state, employee, period):
 		"periodId": period["id"], "month": period["month"], "year": period["year"],
 		"fromDate": period["fromDate"], "toDate": period["toDate"],
 		"baseSalary": base_salary, "dailyWage": round2(daily_wage), "totalWorkingDays": work_days,
+		# [إضافة 2026-12-28] إجمالي الراتب وطريقة الاحتساب والأجر بالساعة ووعاء الأجر
+		"totalSalary": total_salary, "calculationBasis": calc_basis, "wageBasis": wage_basis,
+		"workMinutesPerDay": work_minutes, "hourlyWage": round2(hourly_rate),
 		"eligibleDays": eligible_days,
 		"actualWorkDays": round2(att["presentDays"] + att["halfDays"] * 0.5 + att["paidLeaveDays"]),
 		"presentDays": att["presentDays"], "absentDays": absent_days, "halfDays": half_days,
@@ -1600,6 +1858,9 @@ def compute_employee_payslip(state, employee, period):
 		"allowances": allowances, "totalAllowances": total_allowances,
 		"incentivesTotal": incentives_total,
 		"incentives": [{"id": i["id"], "type": i.get("type"), "amount": num(i.get("amount"))} for i in incentives_list],
+		# [إضافة 2026-12-26] المتغيرات المالية المعتمدة المشمولة في الكشف
+		"variableAdditionsTotal": variable_additions_total, "variableDeductionsTotal": variable_deductions_total,
+		"financialVariables": financial_variables,
 		"overtimeAmount": overtime_amount, "manualAdditions": round2(manual_additions),
 		"grossSalary": gross, "gosiBase": round2(gosi_base), "gosiEmployeeShare": gosi_employee,
 		"gosiEmployerShare": gosi_employer, "tax": tax, "absenceDeduction": absence_deduction,
@@ -1644,6 +1905,42 @@ def compute_payroll(state, period, options=None):
 	return slips
 
 
+def reapply_open_payroll_settings(state):
+	"""إعادة حساب كل الفترات غير المغلقة/المدفوعة بعد تغيير إعدادات النظام أو الموظف.
+	الحفلات المدفوعة أو المعتمدة لا تُحذف، والفترات المغلقة لا تُعدّل.
+	"""
+	updated = 0
+	for period in state.get("payrollPeriods") or []:
+		if not isinstance(period, dict):
+			continue
+		if str(period.get("status") or "").lower() in ("closed", "paid"):
+			continue
+		if not period.get("fromDate") or not period.get("toDate"):
+			continue
+		slips = compute_payroll(state, period)
+		for slip in slips:
+			existing = next((p for p in state.get("payslips") or []
+			                 if p.get("periodId") == period.get("id")
+			                 and p.get("employeeId") == slip.get("employeeId")), None)
+			if existing:
+				if existing.get("status") == "paid":
+					continue
+				slip["id"] = existing.get("id")
+				slip["status"] = existing.get("status") or "draft"
+				slip["createdAt"] = existing.get("createdAt") or slip.get("createdAt")
+				for i, p in enumerate(state.get("payslips") or []):
+					if p.get("periodId") == period.get("id") and p.get("employeeId") == slip.get("employeeId"):
+						state["payslips"][i] = slip
+						updated += 1
+						break
+			else:
+				slip["id"] = uid("ps_")
+				slip["status"] = "draft"
+				state.setdefault("payslips", []).append(slip)
+				updated += 1
+	return updated
+
+
 def apply_payroll_deductions(state, payslips, user=None):
 	for slip in payslips:
 		for adv in slip.get("advanceIds") or []:
@@ -1680,6 +1977,15 @@ def apply_payroll_deductions(state, payslips, user=None):
 			if inc:
 				inc["paidInPayslip"] = True
 				inc["payslipId"] = slip.get("id")
+		# [إضافة 2026-12-26] قفل المتغيرات المالية التي انحسبت في هذا الكشف
+		for var_ref in slip.get("financialVariables") or []:
+			var = next((v for v in state.get("financialVariables") or [] if v.get("id") == var_ref.get("id")), None)
+			if var and var.get("status") == "approved":
+				var["status"] = "calculated"
+				var["statusLabel"] = "انحسب في الراتب"
+				var["calculatedAt"] = _now()
+				var["payslipId"] = slip.get("id") or ""
+				var["locked"] = True
 	return {"ok": True}
 
 
@@ -1693,7 +1999,11 @@ def eos_settlement(state, employee_id, end_date):
 		raise ValueError("تاريخ بداية الخدمة غير صحيح")
 	total_days = days_between(start, end)
 	years = total_days / 365.25
-	wage = num(emp.get("baseSalary"))
+	# [تعديل 2026-12-28] وعاء مكافأة نهاية الخدمة وفق طريقة احتساب الموظف وإعدادات الرواتب الفعّالة
+	ps = employee_payroll_settings(state, emp)
+	wage = employee_wage_basis(state, emp, end)
+	if str(ps.get("eosBasis") or "").lower() in ("basic_salary", "basic", "base"):
+		wage = round2(num(emp.get("baseSalary")))
 	first_five = min(years, 5)
 	after_five = max(0, years - 5)
 	gratuity = round2((first_five * 0.5 * wage) + (after_five * wage))
@@ -1703,6 +2013,9 @@ def eos_settlement(state, employee_id, end_date):
 	return {
 		"employeeId": employee_id, "employeeName": emp.get("name"), "startDate": start, "endDate": end,
 		"serviceYears": round2(years), "totalDays": total_days, "lastSalary": wage,
+		"baseSalary": round2(num(emp.get("baseSalary"))),
+		"totalSalary": employee_total_salary(state, emp, end),
+		"calculationBasis": employee_calculation_basis(emp),
 		"gratuity": gratuity, "unusedLeaveDays": round2(unused_leave), "leavePay": leave_pay,
 		"total": round2(gratuity + leave_pay),
 		"breakdown": {"firstFiveYears": round2(first_five * 0.5 * wage), "afterFiveYears": round2(after_five * wage)},

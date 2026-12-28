@@ -141,6 +141,8 @@
 
     const employeeFields = () => ([
         { type: 'section', label: 'البيانات الأساسية', icon: 'user' },
+        // [إضافة 2026-12-28] صورة الموظف تُرفع من الجهاز أو رابط وتظهر في ملفه
+        { key: 'photo', label: 'صورة الموظف', type: 'image', maxWidth: 480, help: 'ارفع صورة شخصية واضحة من ملفات الجهاز أو ألصق رابط الصورة — تظهر في ملف الموظف.' },
         { key: 'name', label: 'الاسم الكامل', required: true },
         { key: 'nameEn', label: 'الاسم بالإنجليزية' },
         { key: 'employeeNumber', label: 'الرقم الوظيفي (رقم البصمة)', required: true, help: 'رقم يدوي فريد لا يتكرر، ويجب أن يطابق رقم الموظف في جهاز البصمة ليُربط حضوره تلقائيًا.' },
@@ -168,6 +170,15 @@
         { key: 'contractEndDate', label: 'نهاية العقد', type: 'date' },
         { type: 'section', label: 'الراتب والبيانات المالية', icon: 'wallet' },
         { key: 'baseSalary', label: 'الراتب الأساسي', type: 'number', step: '0.01', required: true },
+        // [إضافة 2026-12-28] طريقة الاحتساب والأجور المحسوبة (إجمالي الراتب / اليومي / الساعة)
+        { key: 'calculationBasis', label: 'طريقة الاحتساب', type: 'select', default: 'gross', options: [
+            { value: 'gross', label: 'على إجمالي الراتب (الأساسي + البدلات)' },
+            { value: 'base', label: 'على الراتب الأساسي فقط' }
+        ], help: 'تحدد وعاء الأجر اليومي والساعة وخصومات الرواتب. البدلات النسبية تبقى تُحسب على الراتب الأساسي.' },
+        { key: 'totalSalary', label: 'إجمالي الراتب (الأساسي + البدلات)', type: 'number', step: '0.01', readonly: true, skipSubmit: true, help: 'يُحسب تلقائيًا: الراتب الأساسي + البدلات الفعّالة للموظف.' },
+        { key: 'dailyWage', label: 'الأجر اليومي', type: 'number', step: '0.01', readonly: true, skipSubmit: true, help: 'وعاء الأجر ÷ 30 أو ÷ أيام العمل الفعلية وفق إعدادات الرواتب.' },
+        { key: 'hourlyWage', label: 'الأجر بالساعة', type: 'number', step: '0.01', readonly: true, skipSubmit: true, help: 'الأجر اليومي ÷ (دقائق العمل اليومية ÷ 60).' },
+        { type: 'html', html: '<div class="full small muted" id="empWageHint" style="margin:-6px 0 12px"></div>' },
         { key: 'insuranceEligible', label: 'مشمول بالتأمينات الاجتماعية', type: 'checkbox', default: true },
         { key: 'insuranceNumber', label: 'رقم التأمين' },
         { key: 'gosiBase', label: 'الأجر الخاضع للتأمينات', type: 'number', step: '0.01', help: 'اتركه فارغًا لاستخدام الراتب الأساسي' },
@@ -192,17 +203,346 @@
     ]);
 
     function employeeForm(employee) {
-        const values = { status: 'active', joinDate: A.today(), insuranceEligible: true, contractType: 'permanent', ...employee };
+        // [إضافة 2026-12-28] جدول البدلات والخصومات في نهاية استمارة الموظف بنفس منطق واجهة
+        // «بدلات وخصومات الموظفين»: نفس الحقول، ونفس مجموعتي employeeAllowances / employeeDeductions.
+        const canViewAssign = A.can('compensation', 'view', 'assignments');
+        const canAddAssign = A.can('compensation', 'add', 'assignments');
+        const canEditAssign = A.can('compensation', 'edit', 'assignments');
+        const canDeleteAssign = A.can('compensation', 'delete', 'assignments');
+        const showAssignments = canViewAssign || canAddAssign;
+        const PAYROLL_SPEC = A.payrollSettingsSpec();
+        const globalPayroll = { ...(A.state.data.payrollSettings || {}) };
+        const initialOverrides = (employee && employee.payrollOverrides && typeof employee.payrollOverrides === 'object' && !Array.isArray(employee.payrollOverrides))
+            ? employee.payrollOverrides : {};
+        const effectivePayroll = { ...globalPayroll, ...initialOverrides };
+        const initialOverrideKeys = Object.keys(initialOverrides);
+        const values = { status: 'active', joinDate: A.today(), insuranceEligible: true, contractType: 'permanent', calculationBasis: 'gross', ...employee };
+        Object.assign(values, {
+            totalSalary: employee && employee.totalSalary !== undefined ? employee.totalSalary : '',
+            dailyWage: employee && employee.dailyWage !== undefined ? employee.dailyWage : '',
+            hourlyWage: employee && employee.hourlyWage !== undefined ? employee.hourlyWage : ''
+        });
+        const fields = employeeFields();
+        if (showAssignments) {
+            fields.push({ type: 'section', label: 'البدلات والخصومات', icon: 'wallet' });
+            fields.push({ type: 'html', html: '<div id="empAssignBox"></div>' });
+        }
+        // [إضافة 2026-12-28] قسم إعدادات رواتب الموظف تحت جدول البدلات: نفس حقول إعدادات
+        // الرواتب العامة، ممتلئة بالإعدادات الفعّالة، مع إمكانية التخصيص وإعادة التعيين.
+        fields.push({ type: 'section', label: 'إعدادات رواتب الموظف (ترث إعدادات النظام ويمكن تخصيص أي حقل)', icon: 'settings' });
+        fields.push({
+            type: 'html',
+            html: `<div class="ps-employee-box">
+                <div class="ps-box-head">
+                    <span>القيم أدناه هي الإعدادات الفعّالة للموظف. أي حقل تغيّره عن افتراضي النظام يُحفظ كتخصيص لهذا الموظف فقط، وما تتركه يساوي افتراضي النظام يرث الإعداد العام تلقائيًا.</span>
+                    <span class="grow"></span>
+                    <span class="badge" id="empPsCustomBadge">${initialOverrideKeys.length ? `${initialOverrideKeys.length} حقل مخصص` : 'يرث إعدادات النظام'}</span>
+                    <button type="button" class="btn btn-sm" id="empPsReset" title="إعادة جميع الحقول إلى إعدادات النظام">${A.icon('refresh')} إعادة تعيين</button>
+                </div>
+                ${A.renderPayrollSettingsHtml(effectivePayroll, { prefix: 'emp_ps_', columns: 3, isCustom: key => initialOverrideKeys.includes(key) })}
+            </div>`
+        });
+
+        let assignRows = [];
+        let removedRows = [];
+        let assignLoaded = !employee || !canViewAssign;
+        let assignLoadError = '';
+        let tempSeq = 0;
+        let savedEmployeeId = employee ? employee.id : '';
+        let employeeFormEl = null;
+
+        // [إضافة 2026-12-28] تمييز حقول إعدادات الرواتب المخصصة للموظف عن افتراضي النظام
+        function refreshPayrollMarks(formEl) {
+            const form = formEl || document.getElementById('modalForm');
+            if (!form) return;
+            let current = {};
+            try { current = A.readPayrollSettingsValues(form, PAYROLL_SPEC, { skipEmpty: true }); }
+            catch (_) { return; }
+            let count = 0;
+            PAYROLL_SPEC.forEach(section => section.fields.forEach(field => {
+                const wrap = form.querySelector(`[data-ps-wrap="${field.key}"]`);
+                if (!wrap) return;
+                const hasValue = Object.prototype.hasOwnProperty.call(current, field.key);
+                const custom = hasValue && !A.samePayrollValue(current[field.key], globalPayroll[field.key]);
+                wrap.classList.toggle('is-custom', custom);
+                if (custom) count += 1;
+            }));
+            const badge = form.querySelector('#empPsCustomBadge');
+            if (badge) badge.textContent = count ? `${count} حقل مخصص` : 'يرث إعدادات النظام';
+        }
+
+        // [إضافة 2026-12-28] حساب حي لإجمالي الراتب والأجر اليومي والأجر بالساعة في استمارة الموظف
+        function refreshWagePreview(formEl) {
+            const form = formEl || document.getElementById('modalForm');
+            if (!form) return;
+            const baseInput = form.querySelector('[name="baseSalary"]');
+            const basisInput = form.querySelector('[name="calculationBasis"]');
+            const base = A.num(baseInput ? baseInput.value : 0);
+            const basis = basisInput && basisInput.value === 'base' ? 'base' : 'gross';
+            const today = A.today();
+            const typeRows = A.state.data.allowanceTypes || [];
+            let allowances = 0;
+            (assignRows || []).forEach(row => {
+                if (row.kind !== 'allowance') return;
+                if ((row.status || 'active') === 'inactive') return;
+                if (row.effectiveDate && String(row.effectiveDate).slice(0, 10) > today) return;
+                if (row.endDate && String(row.endDate).slice(0, 10) < today) return;
+                const type = typeRows.find(t => t.id === row.allowanceTypeId) || {};
+                const calc = row.calculationType || type.calculationType || 'fixed';
+                const raw = (row.amount === '' || row.amount === null || row.amount === undefined) ? type.value : row.amount;
+                allowances += (calc === 'percentage' || calc === 'percent') ? base * A.num(raw) / 100 : A.num(raw);
+            });
+            allowances = A.round2(allowances);
+            const total = A.round2(base + allowances);
+            const wageBasis = basis === 'base' ? A.round2(base) : total;
+            const wmInput = form.querySelector('[data-ps-key="workMinutesPerDay"]');
+            const wbInput = form.querySelector('[data-ps-key="dailyWageBasis"]');
+            const workMinutes = A.num(wmInput ? wmInput.value : globalPayroll.workMinutesPerDay, 480) || 480;
+            const dailyBasis = wbInput && wbInput.value ? wbInput.value : (globalPayroll.dailyWageBasis || 'monthly_30');
+            let workDays = 30;
+            if (dailyBasis === 'working_days') {
+                const s = A.state.data.settings || {};
+                const off = Array.isArray(s.weeklyOffDays) ? s.weeklyOffDays.map(String) : ['5'];
+                const holidaySet = new Set((A.state.data.holidays || []).map(x => String(x.date || '').slice(0, 10)).filter(Boolean));
+                const now = new Date();
+                const y = now.getFullYear(), m = now.getMonth();
+                const daysInMonth = new Date(y, m + 1, 0).getDate();
+                let count = 0;
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const dt = new Date(y, m, d);
+                    const iso = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    if (off.includes(String(dt.getDay()))) continue;
+                    if (holidaySet.has(iso)) continue;
+                    count += 1;
+                }
+                workDays = count || 30;
+            }
+            const divisor = dailyBasis === 'working_days' ? workDays : 30;
+            const dailyRaw = wageBasis / divisor;
+            const daily = A.round2(dailyRaw);
+            const hourly = A.round2(dailyRaw / (workMinutes / 60));
+            const setVal = (name, value) => { const el = form.querySelector(`[name="${name}"]`); if (el) el.value = value; };
+            setVal('totalSalary', A.round2(total));
+            setVal('dailyWage', daily);
+            setVal('hourlyWage', hourly);
+            const hint = form.querySelector('#empWageHint');
+            if (hint) {
+                const hours = A.round2(workMinutes / 60);
+                hint.textContent = [
+                    `إجمالي الراتب = الأساسي ${A.money(base, false)} + البدلات ${A.money(allowances, false)}`,
+                    `وعاء الاحتساب = ${basis === 'base' ? 'الراتب الأساسي' : 'إجمالي الراتب'} (${A.money(wageBasis, false)})`,
+                    `الأجر اليومي = ${A.money(wageBasis, false)} ÷ ${divisor}`,
+                    `الأجر بالساعة = ${A.money(daily, false)} ÷ ${hours} ساعة (${workMinutes} دقيقة)`
+                ].join(' • ');
+            }
+        }
+
+        const assignmentTypeName = row => {
+            const types = A.state.data[row.kind === 'allowance' ? 'allowanceTypes' : 'deductionTypes'] || [];
+            const typeId = row.kind === 'allowance' ? row.allowanceTypeId : row.deductionTypeId;
+            return (types.find(t => t.id === typeId) || {}).name || '—';
+        };
+
+        const renderAssignments = () => {
+            const box = document.getElementById('empAssignBox');
+            if (!box) return;
+            if (!assignLoaded) {
+                box.innerHTML = `<div class="small muted" style="padding:10px">جارٍ تحميل البدلات والخصومات...</div>`;
+                return;
+            }
+            const toolbar = `<div class="toolbar" style="padding:10px 0 12px;border:0"><span class="small muted">تُطبق البدلات والخصومات تلقائيًا في مسير الرواتب حسب تاريخ السريان</span><span class="grow"></span>${canAddAssign ? `<button type="button" class="btn btn-primary btn-sm" id="empAssignAdd">${A.icon('plus')} إضافة بدل/خصم</button>` : ''}</div>`;
+            const table = A.table({
+                columns: [
+                    { key: 'kind', label: 'النوع', render: r => A.badge(r.kind === 'allowance' ? 'info' : 'danger', r.kind === 'allowance' ? 'بدل' : 'خصم') },
+                    { key: 'typeName', label: 'البند', sortValue: r => assignmentTypeName(r), render: r => h(assignmentTypeName(r)) },
+                    { key: 'amount', label: 'المبلغ', align: 'left', render: r => (r.amount === '' || r.amount === null || r.amount === undefined) ? '<span class="small muted">قيمة النوع</span>' : A.money(r.amount) },
+                    { key: 'effectiveDate', label: 'تاريخ السريان', render: r => A.date(r.effectiveDate) },
+                    { key: 'status', label: 'الحالة', render: r => A.badge(r.status === 'inactive' ? 'inactive' : 'active') }
+                ],
+                rows: assignRows,
+                actions: r => [
+                    ...(canEditAssign ? [{ title: 'تعديل', icon: 'edit', html: `<button type="button" class="btn btn-icon btn-sm" data-asg-edit="${h(r.id)}" title="تعديل">${A.icon('edit')}</button>` }] : []),
+                    ...(canDeleteAssign ? [{ title: 'حذف', icon: 'trash', html: `<button type="button" class="btn btn-icon btn-sm btn-danger" data-asg-del="${h(r.id)}" title="حذف">${A.icon('trash')}</button>` }] : [])
+                ],
+                empty: canAddAssign ? 'لا توجد بدلات أو خصومات مسندة — أضف من زر «إضافة بدل/خصم»' : 'لا توجد بدلات أو خصومات مسندة'
+            });
+            box.innerHTML = (assignLoadError ? `<div class="alert warning">${A.icon('alert')}<div>${h(assignLoadError)}</div></div>` : '') + toolbar + table;
+            const addBtn = box.querySelector('#empAssignAdd');
+            if (addBtn) addBtn.onclick = () => openAssignmentEditor(null);
+            if (employeeFormEl) {
+                refreshPayrollMarks(employeeFormEl);
+                refreshWagePreview(employeeFormEl);
+            }
+        };
+
+        const openAssignmentEditor = row => {
+            if (row && !canEditAssign) return;
+            if (!row && !canAddAssign) return;
+            A.assignmentModal({
+                record: row,
+                employeeId: employee ? employee.id : '',
+                employeeLocked: true,
+                title: row ? 'تعديل إسناد' : 'إسناد بدل أو خصم',
+                onSave: async (payload, { kind }) => {
+                    if (row) {
+                        const idx = assignRows.findIndex(r => r.id === row.id);
+                        if (idx < 0) return;
+                        const current = assignRows[idx];
+                        const updated = { ...current, ...payload, kind };
+                        if (kind === 'allowance') delete updated.deductionTypeId;
+                        else delete updated.allowanceTypeId;
+                        updated._edited = current._new ? false : true;
+                        assignRows[idx] = updated;
+                    } else {
+                        tempSeq += 1;
+                        assignRows.push({ ...payload, kind, id: `tmp_asg_${Date.now()}_${tempSeq}`, _new: true, _edited: false });
+                    }
+                    A.closeModal();
+                    renderAssignments();
+                }
+            });
+        };
+
+        const deleteAssignment = id => {
+            const row = assignRows.find(r => r.id === id);
+            if (!row) return;
+            if (!row._new) {
+                if (!canDeleteAssign) return;
+                removedRows.push({ ...row, _origKind: row._origKind || row.kind });
+            }
+            assignRows = assignRows.filter(r => r.id !== id);
+            renderAssignments();
+        };
+
+        let assignLoadPromise = Promise.resolve();
+        if (employee && canViewAssign) {
+            assignLoadPromise = Promise.all([
+                A.get(`/collections/employeeAllowances?employeeId=${encodeURIComponent(employee.id)}`),
+                A.get(`/collections/employeeDeductions?employeeId=${encodeURIComponent(employee.id)}`)
+            ]).then(([allowRes, dedRes]) => {
+                assignRows = [
+                    ...((allowRes.data || []).map(x => ({ ...x, kind: 'allowance', _new: false, _edited: false, _origKind: 'allowance' }))),
+                    ...((dedRes.data || []).map(x => ({ ...x, kind: 'deduction', _new: false, _edited: false, _origKind: 'deduction' })))
+                ];
+                assignLoaded = true;
+                renderAssignments();
+            }).catch(err => {
+                assignLoadError = (err && err.message) || 'تعذر تحميل البدلات والخصومات';
+                assignLoaded = true;
+                renderAssignments();
+            });
+        }
+
+        const persistAssignments = async empId => {
+            for (const row of removedRows.slice()) {
+                const collection = (row._origKind || row.kind) === 'allowance' ? 'employeeAllowances' : 'employeeDeductions';
+                await A.del(`/collections/${collection}/${row.id}`);
+                removedRows = removedRows.filter(r => r.id !== row.id);
+            }
+            for (const row of assignRows) {
+                if (!row._new && !row._edited) continue;
+                const isAllowance = row.kind === 'allowance';
+                const collection = isAllowance ? 'employeeAllowances' : 'employeeDeductions';
+                const payload = {
+                    employeeId: empId,
+                    [isAllowance ? 'allowanceTypeId' : 'deductionTypeId']: isAllowance ? row.allowanceTypeId : row.deductionTypeId,
+                    amount: row.amount === '' || row.amount === null || row.amount === undefined ? '' : A.num(row.amount),
+                    effectiveDate: row.effectiveDate || '', endDate: row.endDate || '',
+                    status: row.status || 'active', notes: row.notes || ''
+                };
+                if (row._new) {
+                    const res = await A.post(`/collections/${collection}`, payload);
+                    const saved = (res && res.data) || {};
+                    Object.assign(row, payload, { id: saved.id || row.id, _new: false, _edited: false });
+                } else if (row._edited) {
+                    const origCollection = (row._origKind || row.kind) === 'allowance' ? 'employeeAllowances' : 'employeeDeductions';
+                    if (origCollection !== collection) {
+                        await A.del(`/collections/${origCollection}/${row.id}`);
+                        // بعد حذف السجل القديم يصبح السجل الجديد إنشاءً في المجموعة الأخرى
+                        Object.assign(row, { _origKind: row.kind, _new: true, _edited: false });
+                        const res = await A.post(`/collections/${collection}`, payload);
+                        const saved = (res && res.data) || {};
+                        Object.assign(row, payload, { id: saved.id || row.id, _new: false });
+                    } else {
+                        await A.put(`/collections/${collection}/${row.id}`, payload);
+                        Object.assign(row, payload);
+                    }
+                    row._edited = false;
+                }
+            }
+        };
+
         A.formModal({
             title: employee ? `تعديل بيانات ${employee.name}` : 'إضافة موظف جديد',
-            size: 'lg',
-            fields: employeeFields(),
+            size: 'xl',
+            gridClass: 'form-grid-3',
+            fields,
             values,
             submitLabel: employee ? 'حفظ التعديلات' : 'إضافة الموظف',
-            onSubmit: async data => {
+            onOpen: (root, close, form) => {
+                employeeFormEl = form;
+                if (showAssignments) {
+                    renderAssignments();
+                    const box = document.getElementById('empAssignBox');
+                    if (box && !box.dataset.bound) {
+                        box.dataset.bound = '1';
+                        box.addEventListener('click', e => {
+                            const editBtn = e.target.closest('[data-asg-edit]');
+                            if (editBtn) {
+                                const row = assignRows.find(r => r.id === editBtn.getAttribute('data-asg-edit'));
+                                if (row) openAssignmentEditor(row);
+                                return;
+                            }
+                            const delBtn = e.target.closest('[data-asg-del]');
+                            if (delBtn) deleteAssignment(delBtn.getAttribute('data-asg-del'));
+                        });
+                    }
+                }
+                const resetBtn = form.querySelector('#empPsReset');
+                if (resetBtn) resetBtn.onclick = () => {
+                    A.writePayrollSettingsValues(form, globalPayroll, PAYROLL_SPEC);
+                    refreshPayrollMarks(form);
+                    refreshWagePreview(form);
+                };
+                const onInput = e => {
+                    const name = e.target && e.target.name;
+                    if (name === 'baseSalary' || name === 'calculationBasis') refreshWagePreview(form);
+                    const key = e.target && e.target.getAttribute && e.target.getAttribute('data-ps-key');
+                    if (key) {
+                        refreshPayrollMarks(form);
+                        if (key === 'workMinutesPerDay' || key === 'dailyWageBasis') refreshWagePreview(form);
+                    }
+                };
+                form.addEventListener('input', onInput);
+                form.addEventListener('change', onInput);
+                refreshPayrollMarks(form);
+                refreshWagePreview(form);
+            },
+            onSubmit: async (data, { form }) => {
                 if (data.gosiBase === '') delete data.gosiBase;
-                if (employee) await A.put(`/collections/employees/${employee.id}`, data);
-                else await A.post('/collections/employees', data);
+                // [إضافة 2026-12-28] حفظ فروق إعدادات رواتب الموظف عن افتراضي النظام فقط
+                let currentPs = {};
+                try { currentPs = A.readPayrollSettingsValues(form, PAYROLL_SPEC, { skipEmpty: true }); }
+                catch (err) { throw err; }
+                const overrides = {};
+                PAYROLL_SPEC.forEach(section => section.fields.forEach(field => {
+                    if (!Object.prototype.hasOwnProperty.call(currentPs, field.key)) return;
+                    if (!A.samePayrollValue(currentPs[field.key], globalPayroll[field.key])) overrides[field.key] = currentPs[field.key];
+                }));
+                data.payrollOverrides = overrides;
+                await assignLoadPromise;
+                let empId = savedEmployeeId;
+                if (employee) {
+                    await A.put(`/collections/employees/${employee.id}`, data);
+                } else if (savedEmployeeId) {
+                    await A.put(`/collections/employees/${savedEmployeeId}`, data);
+                } else {
+                    const created = await A.post('/collections/employees', data);
+                    empId = ((created && created.data) || {}).id || '';
+                    if (!empId) throw new Error('تم حفظ الموظف لكن تعذر قراءة معرّفه لإسناد البدلات والخصومات');
+                    savedEmployeeId = empId;
+                }
+                if (showAssignments && empId) await persistAssignments(empId);
                 A.toast(employee ? 'تم حفظ بيانات الموظف' : 'تمت إضافة الموظف بنجاح');
                 A.closeModal();
                 await A.refresh();
@@ -440,10 +780,13 @@
                 </div>
                 ${A.table({
                     columns: [
-                        { key: 'name', label: 'الموظف', render: e => `<div class="employee-cell"><div class="avatar">${h(A.initials(e.name))}</div><div><strong>${h(e.name)}</strong><small>${h(e.employeeNumber || '—')} • ${h(e.jobTitle || 'بدون مسمى')}</small></div></div>` },
+                        { key: 'name', label: 'الموظف', render: e => `<div class="employee-cell"><div class="avatar${String(e.photo || '').trim() ? ' has-photo' : ''}">${String(e.photo || '').trim() ? `<img src="${h(e.photo)}" alt="">` : h(A.initials(e.name))}</div><div><strong>${h(e.name)}</strong><small>${h(e.employeeNumber || '—')} • ${h(e.jobTitle || 'بدون مسمى')}</small></div></div>` },
                         { key: 'branchId', label: 'الفرع', render: e => h(A.branchName(e.branchId)) },
                         { key: 'departmentId', label: 'القسم', render: e => h(A.deptName(e.departmentId)) },
                         { key: 'baseSalary', label: 'الراتب الأساسي', align: 'left', render: e => A.money(e.baseSalary) },
+                        // [إضافة 2026-12-28] إجمالي الراتب والأجر اليومي/بالساعة وطريقة الاحتساب
+                        { key: 'totalSalary', label: 'إجمالي الراتب', align: 'left', render: e => `<strong>${A.money(e.totalSalary !== undefined ? e.totalSalary : e.baseSalary)}</strong><br><span class="small muted">${h(e.calculationBasisLabel || 'على إجمالي الراتب')}</span>` },
+                        { key: 'dailyWage', label: 'الأجر اليومي / بالساعة', align: 'left', render: e => `${A.money(e.dailyWage)}<br><span class="small muted">بالساعة: ${A.money(e.hourlyWage)}</span>` },
                         { key: 'joinDate', label: 'التعيين', render: e => A.date(e.joinDate) },
                         { key: 'phone', label: 'الهاتف', render: e => h(e.phone || '—') },
                         { key: 'status', label: 'الحالة', render: e => A.badge(e.status === 'terminated' ? 'terminated' : 'active') }
@@ -459,7 +802,7 @@
                     empty: 'لا يوجد موظفون مطابقون — أضف أول موظف للبدء'
                 })}
                 <div class="toolbar" style="border-bottom:0;border-top:1px solid var(--line)">
-                    <span class="small muted">الإجمالي: ${A.numFmt(employees.length)} موظف • إجمالي الرواتب: ${A.money(employees.reduce((s, e) => s + A.num(e.baseSalary), 0))}</span>
+                    <span class="small muted">الإجمالي: ${A.numFmt(employees.length)} موظف • إجمالي الرواتب (الأساسي + البدلات): ${A.money(employees.reduce((s, e) => s + A.num(e.totalSalary !== undefined ? e.totalSalary : e.baseSalary), 0))}</span>
                 </div>
             </div>`;
 
@@ -489,7 +832,11 @@
                 { label: 'الاسم', render: e => h(e.name) },
                 { label: 'الفرع', render: e => h(A.branchName(e.branchId)) },
                 { label: 'القسم', render: e => h(A.deptName(e.departmentId)) },
-                { label: 'الراتب', render: e => A.money(e.baseSalary) },
+                { label: 'الراتب الأساسي', render: e => A.money(e.baseSalary) },
+                { label: 'إجمالي الراتب', render: e => A.money(e.totalSalary !== undefined ? e.totalSalary : e.baseSalary) },
+                { label: 'طريقة الاحتساب', render: e => h(e.calculationBasisLabel || 'على إجمالي الراتب') },
+                { label: 'الأجر اليومي', render: e => A.money(e.dailyWage) },
+                { label: 'الأجر بالساعة', render: e => A.money(e.hourlyWage) },
                 { label: 'التعيين', render: e => A.date(e.joinDate) },
                 { label: 'الهاتف', render: e => h(e.phone || '') }
             ],
@@ -560,7 +907,7 @@
             <button class="btn btn-sm mb" id="empBack">${A.icon('arrowLeft')} عودة للموظفين</button>
             <div class="card">
                 <div class="profile-hero">
-                    <div class="profile-avatar">${h(A.initials(emp.name))}</div>
+                    <div class="profile-avatar${String(emp.photo || '').trim() ? ' has-photo' : ''}">${String(emp.photo || '').trim() ? `<img src="${h(emp.photo)}" alt="${h(emp.name)}">` : h(A.initials(emp.name))}</div>
                     <div style="flex:1;min-width:220px">
                         <h2>${h(emp.name)} ${A.badge(emp.status === 'terminated' ? 'terminated' : 'active')}</h2>
                         <div class="profile-meta">
@@ -581,7 +928,7 @@
             </div>
 
             <div class="grid grid-4 mt">
-                ${kpiCard({ label: 'الراتب الأساسي', value: A.money(emp.baseSalary, false), sub: (A.state.data.settings || {}).currency || '', icon: 'wallet' })}
+                ${kpiCard({ label: 'إجمالي الراتب', value: A.money(emp.totalSalary !== undefined ? emp.totalSalary : emp.baseSalary, false), sub: `الأساسي: ${A.money(emp.baseSalary, false)} • ${emp.calculationBasisLabel || 'على إجمالي الراتب'}`, icon: 'wallet' })}
                 ${kpiCard({ label: 'رصيد الإجازة السنوية', value: A.numFmt(annualBalance, 1) + ' يوم', sub: `${A.numFmt(att.paidLeaveDays, 1)} مستخدمة هذا الشهر`, icon: 'palmtree', tone: 'info' })}
                 ${kpiCard({ label: 'أيام الحضور هذا الشهر', value: A.numFmt(att.presentDays), sub: `${A.numFmt(att.absentDays)} غياب • ${A.numFmt(att.lateDays)} تأخير`, icon: 'checkCircle' })}
                 ${kpiCard({ label: 'دقائق التأخير', value: A.numFmt(att.lateMinutes), sub: `${A.numFmt(att.overtimeMinutes)} دقيقة إضافي`, icon: 'clock', tone: 'warn' })}
@@ -597,6 +944,11 @@
                         <div><span>الجنس</span><strong>${emp.gender === 'female' ? 'أنثى' : emp.gender === 'male' ? 'ذكر' : '—'}</strong></div>
                         <div><span>الهاتف</span><strong>${h(emp.phone || '—')}</strong></div>
                         <div><span>البريد</span><strong>${h(emp.email || '—')}</strong></div>
+                        <div><span>طريقة الاحتساب</span><strong>${h(emp.calculationBasisLabel || 'على إجمالي الراتب')}</strong></div>
+                        <div><span>الأجر اليومي</span><strong>${A.money(emp.dailyWage)}</strong></div>
+                        <div><span>الأجر بالساعة</span><strong>${A.money(emp.hourlyWage)}</strong></div>
+                        <div><span>دقائق العمل اليومية</span><strong>${A.numFmt(emp.workMinutesPerDay || (A.state.data.payrollSettings || {}).workMinutesPerDay || 480)}</strong></div>
+                        <div><span>تخصيصات إعدادات الرواتب</span><strong>${Object.keys(emp.payrollOverrides || {}).length ? `${Object.keys(emp.payrollOverrides || {}).length} حقل مخصص` : 'يرث إعدادات النظام'}</strong></div>
                         <div><span>تاريخ التعيين</span><strong>${A.date(emp.joinDate)}</strong></div>
                         <div><span>الدوام</span><strong>${h(A.shiftName(emp.shiftId))}</strong></div>
                         <div><span>البنك</span><strong>${h(emp.bankName || '—')}</strong></div>
@@ -644,7 +996,7 @@
             </div>
 
             <div class="card mt">
-                ${tabsBar([{ id: 'attendance', label: 'الحضور' }, { id: 'payslips', label: 'كشوف الرواتب' }, { id: 'leaves', label: 'الإجازات' }, { id: 'docs', label: 'المستندات' }, { id: 'contracts', label: 'العقود' }, { id: 'compensation', label: 'البدلات والخصومات' }], 'attendance')}
+                ${tabsBar([{ id: 'attendance', label: 'الحضور' }, { id: 'payslips', label: 'كشوف الرواتب' }, { id: 'leaves', label: 'الإجازات' }, { id: 'docs', label: 'المستندات' }, { id: 'contracts', label: 'العقود' }, { id: 'compensation', label: 'البدلات والخصومات' }, /* [إضافة 2026-12-26] تبويب الملاحظات في ملف الموظف */ { id: 'notes', label: 'الملاحظات' }], 'attendance')}
                 <div class="tab-pane" data-pane id="profilePane"></div>
             </div>`;
 
@@ -730,6 +1082,25 @@
                         { key: 'status', label: 'الحالة', render: r => A.badge(r.status) }
                     ], rows: data.contracts, empty: 'لا توجد عقود مسجلة'
                 });
+            // [إضافة 2026-12-26] عرض الملاحظات المسموح بها فقط في ملف الموظف
+            } else if (tab === 'notes') {
+                const noteRows = data.notes || [];
+                const noteTone = r => ({ positive: 'success', negative: 'danger', financial: 'warning', neutral: 'info' })[r.typePolarity] || '';
+                const evIcons = { image: '📷', video: '🎥', link: '🔗', audio: '🎤', transcript: '📝', none: '🚫' };
+                pane.innerHTML = A.table({
+                    columns: [
+                        { key: 'noteNumber', label: 'رقم الملاحظة', render: r => `<strong>${h(r.noteNumber || '')}</strong>` },
+                        { key: 'noteDate', label: 'التاريخ', render: r => `${A.date(r.noteDate)} ${h(r.noteTime || '')}` },
+                        { key: 'typeName', label: 'النوع', render: r => `${h(r.typeName || '')} ${r.polarityLabel ? `<span class="badge ${noteTone(r)}">${h(r.polarityLabel)}</span>` : ''}` },
+                        { key: 'details', label: 'التفاصيل', render: r => h(String(r.details || '').slice(0, 70)) + (String(r.details || '').length > 70 ? '…' : '') },
+                        { key: 'status', label: 'الحالة', render: r => h(r.statusLabel || '') },
+                        { key: 'evidence', label: 'الأدلة', render: r => (r.evidenceKeys || []).map(k => evIcons[k] || '').join(' ') || '🚫' }
+                    ],
+                    rows: noteRows,
+                    actions: r => [{ title: 'عرض', icon: 'eye', action: 'viewNote' }],
+                    empty: A.can('notes', 'view') ? 'لا توجد ملاحظات لهذا الموظف' : 'لا توجد ملاحظات موجهة إليك'
+                });
+                A.bindActions({ viewNote: nid => { if (A.notes && A.notes.openFromProfile) A.notes.openFromProfile(nid, noteRows); } });
             } else {
                 pane.innerHTML = `<div class="grid grid-2">
                     <div><h4 class="section-title">البدلات</h4>${A.table({ columns: [{ key: 'allowanceTypeId', label: 'البدل', render: r => h((A.state.data.allowanceTypes.find(t => t.id === r.allowanceTypeId) || {}).name || '—') }, { key: 'amount', label: 'المبلغ', align: 'left', render: r => A.money(r.amount) }], rows: data.allowances, empty: 'لا توجد بدلات' })}</div>
@@ -1137,29 +1508,180 @@
     // ═══════════════════════════════════════════════════════════
     function openCorrectionModal(empId, date, onDone) {
         A.formModal({
-            title: 'معالجة بصمة / حضور',
+            title: 'معالجة ذكية للبصمة والحضور',
+            size: 'lg',
+            gridClass: 'form-grid-3',
             fields: [
-                { key: 'empId', label: 'الموظف', type: 'select', options: A.options.employees(), required: true },
-                { key: 'date', label: 'التاريخ', type: 'date', required: true },
-                { key: 'status', label: 'المعالجة', type: 'select', required: true, options: [
-                    { value: 'present', label: 'حاضر (مع إلغاء التأخير)' },
-                    { value: 'late', label: 'حاضر مع احتساب التأخير' },
+                { key: 'scopeType', label: 'نوع المعالجة', type: 'select', required: true, options: [
+                    { value: 'employee', label: 'موظف واحد' },
+                    { value: 'branch', label: 'فرع / كل الفروع' }
+                ] },
+                { key: 'empId', label: 'الموظف', type: 'select', options: [{ value: '', label: 'اختر موظفًا' }, ...A.options.employees()], placeholder: 'اختر موظفًا' },
+                { key: 'branchId', label: 'الفرع', type: 'select', options: [{ value: '', label: 'كل الفروع' }, ...A.options.branches()] },
+                { key: 'from', label: 'من تاريخ', type: 'date', required: true },
+                { key: 'to', label: 'إلى تاريخ', type: 'date', required: true },
+                { type: 'html', html: '<div id="processingShiftTable"><div class="small muted">اختر موظفًا أو فرعًا لعرض الدوام والفترات.</div></div>' },
+                { key: 'status', label: 'حالة المعالجة', type: 'select', required: true, options: [
+                    { value: 'present', label: 'حاضر — إلغاء دقائق التأخير' },
+                    { value: 'late', label: 'حاضر — احتساب دقائق التأخير والخصم' },
                     { value: 'half_day', label: 'نصف يوم' },
                     { value: 'absent', label: 'غياب' },
                     { value: 'leave', label: 'إجازة' },
-                    { value: 'remote', label: 'عمل عن بعد' }
+                    { value: 'remote', label: 'عمل عن بعد' },
+                    { value: 'task', label: 'مهمة عمل' },
+                    { value: 'missing_punch', label: 'بصمة ناقصة / يحتاج مراجعة' },
+                    { value: 'weekend', label: 'عطلة أسبوعية' },
+                    { value: 'holiday', label: 'عطلة رسمية' }
                 ] },
+                { key: 'lateAction', label: 'معالجة التأخير', type: 'select', options: [
+                    { value: 'deduct', label: 'احتساب خصم التأخير' },
+                    { value: 'excuse', label: 'إلغاء / إعفاء التأخير' },
+                    { value: 'convert', label: 'تحويل التأخير إلى رصيد إجازة' }
+                ] },
+                { key: 'leaveTypeId', label: 'نوع الإجازة', type: 'select', options: A.options.leaves(), placeholder: 'حسب الإعداد الافتراضي للموظف عند التحويل' },
+                { key: 'lateConversionLeaveTypeId', label: 'الإجازة المستلمة لتحويل التأخير', type: 'select', options: A.options.leaves(), placeholder: 'افتراضي الموظف ثم إعدادات النظام' },
+                { key: 'taskId', label: 'المهمة', type: 'select', options: (A.state.data.tasks || []).map(t => ({ value: t.id, label: t.title || t.taskCode || t.id })) },
                 { key: 'checkIn', label: 'وقت الحضور', type: 'time' },
                 { key: 'checkOut', label: 'وقت الانصراف', type: 'time' },
-                { key: 'leaveTypeId', label: 'نوع الإجازة (عند اختيار إجازة)', type: 'select', options: A.options.leaves(), placeholder: '—' },
                 { key: 'dayPortion', label: 'نسبة اليوم', type: 'select', options: [{ value: '1', label: 'يوم كامل' }, { value: '0.5', label: 'نصف يوم' }, { value: '0.25', label: 'ربع يوم' }] },
-                { key: 'reason', label: 'سبب المعالجة', type: 'textarea', full: true, help: 'تُسجل المعالجة في سجل التدقيق باسم المستخدم وتاريخ اليوم' }
+                { key: 'reason', label: 'سبب المعالجة', type: 'textarea', full: true, help: 'سيتم إنشاء المعالجة وتدقيقها وفحصها مع الدوام والفترات وبصمات اليوم.' }
             ],
-            values: { empId, date, status: 'present', dayPortion: '1', checkIn: '08:00', checkOut: '17:00' },
-            submitLabel: 'حفظ المعالجة',
-            onSubmit: async data => {
-                await A.post('/attendance/corrections', data);
-                A.closeModal(); A.toast('تمت معالجة البصمة'); if (onDone) onDone();
+            values: {
+                scopeType: 'employee', empId: empId || '', branchId: '', from: date || A.today(), to: date || A.today(),
+                periodName: '', status: 'present', lateAction: 'excuse', dayPortion: '1',
+                checkIn: '', checkOut: ''
+            },
+            submitLabel: 'معاينة ثم تنفيذ المعالجة',
+            onOpen: (root, close, form) => {
+                const scopeEl = form.querySelector('[name="scopeType"]');
+                const empEl = form.querySelector('[name="empId"]');
+                const branchEl = form.querySelector('[name="branchId"]');
+                const fromEl = form.querySelector('[name="from"]');
+                const toEl = form.querySelector('[name="to"]');
+                const tableBox = form.querySelector('#processingShiftTable');
+                const checkInEl = form.querySelector('[name="checkIn"]');
+                const checkOutEl = form.querySelector('[name="checkOut"]');
+                let selectedPeriod = '';
+
+                const hideField = el => {
+                    if (!el) return;
+                    const box = el.closest('.field');
+                    if (box) box.classList.toggle('hidden', true);
+                };
+                const showField = el => {
+                    if (!el) return;
+                    const box = el.closest('.field');
+                    if (box) box.classList.toggle('hidden', false);
+                };
+
+                const refreshScope = () => {
+                    const employeeMode = scopeEl && scopeEl.value === 'employee';
+                    if (employeeMode) {
+                        showField(empEl); hideField(branchEl);
+                        if (branchEl) branchEl.value = '';
+                    } else {
+                        hideField(empEl); showField(branchEl);
+                        if (empEl) empEl.value = '';
+                    }
+                    refreshShiftPreview();
+                };
+
+                const refreshShiftPreview = async () => {
+                    if (!tableBox) return;
+                    const employeeMode = scopeEl && scopeEl.value === 'employee';
+                    const employeeId = employeeMode && empEl ? empEl.value : '';
+                    const branchId = !employeeMode && branchEl ? branchEl.value : '';
+                    if (checkInEl) checkInEl.value = '';
+                    if (checkOutEl) checkOutEl.value = '';
+                    if (employeeMode && !employeeId) {
+                        tableBox.innerHTML = '<div class="small muted">اختر موظفًا لعرض دوام الموظف وفترات الدوام.</div>';
+                        selectedPeriod = '';
+                        return;
+                    }
+                    tableBox.innerHTML = '<div class="small muted">جارٍ عرض الدوام والفترات…</div>';
+                    try {
+                        const preview = await A.post('/attendance/processing-preview', {
+                            scopeType: employeeMode ? 'employee' : 'branch',
+                            employeeId,
+                            branchId,
+                            from: fromEl ? fromEl.value : A.today(),
+                            to: toEl ? toEl.value : A.today()
+                        });
+                        const rows = preview.data || [];
+                        if (!rows.length) {
+                            tableBox.innerHTML = '<div class="small muted">لا توجد أيام مطابقة للفترة المحددة.</div>';
+                            selectedPeriod = '';
+                            return;
+                        }
+                        const uniquePeriods = new Map();
+                        for (const row of rows) {
+                            for (const period of (row.shiftPeriods || [])) {
+                                const name = period.name || 'فترة';
+                                if (!uniquePeriods.has(name)) uniquePeriods.set(name, period);
+                            }
+                        }
+                        const periodOptions = ['كل الفترات', ...Array.from(uniquePeriods.keys())]
+                            .map(name => `<label class="period-choice"><input type="radio" name="processingPeriodChoice" value="${h(name === 'كل الفترات' ? '' : name)}" ${!selectedPeriod && name === 'كل الفترات' ? 'checked' : (selectedPeriod === name ? 'checked' : '')}> ${h(name)}</label>`).join('');
+                        const grouped = new Map();
+                        for (const row of rows) {
+                            const key = `${row.empId}|${row.shiftName || 'بدون دوام'}`;
+                            if (!grouped.has(key)) grouped.set(key, { employeeName: row.employeeName, shiftName: row.shiftName || 'بدون دوام', periods: row.shiftPeriods || [], status: row.status, count: 0, presentDays: 0, absentDays: 0, shiftCheckIn: row.shiftCheckIn || '', shiftCheckOut: row.shiftCheckOut || '' });
+                            const item = grouped.get(key);
+                            item.count += 1;
+                            if (['present', 'late', 'remote', 'task', 'half_day'].includes(row.status)) item.presentDays += 1;
+                            if (row.status === 'absent') item.absentDays += 1;
+                        }
+                        const firstTimes = rows.find(r => r.shiftCheckIn || r.shiftCheckOut);
+                        if (checkInEl && firstTimes && firstTimes.shiftCheckIn) checkInEl.value = firstTimes.shiftCheckIn;
+                        if (checkOutEl && firstTimes && firstTimes.shiftCheckOut) checkOutEl.value = firstTimes.shiftCheckOut;
+                        const tableRows = Array.from(grouped.values()).map(item => `
+                            <tr><td>${h(item.employeeName)}</td><td>${h(item.shiftName)}</td><td>${(item.periods || []).map(p => `<span class="badge" style="margin:2px">${h(p.name || 'فترة')}: ${h(p.statusLabel || (p.in || p.out ? 'حاضر' : '—'))}</span>`).join('') || '—'}</td><td>${item.presentDays}</td><td>${item.absentDays}</td><td>${item.count}</td></tr>`).join('');
+                        tableBox.innerHTML = `<div class="processing-period-box"><div class="toolbar" style="padding:0 0 8px;border:0"><strong>جدول الدوام والفترات</strong><span class="grow"></span><span class="small muted">${rows.length} يومًا معروضًا</span></div><div class="table-wrap"><table class="data"><thead><tr><th>الموظف</th><th>الدوام</th><th>الفترات والحالات</th><th>حضور</th><th>غياب</th><th>الأيام</th></tr></thead><tbody>${tableRows}</tbody></table></div><div class="period-choice-row"><strong>تطبيق المعالجة على:</strong>${periodOptions}</div></div>`;
+                        tableBox.querySelectorAll('[name="processingPeriodChoice"]').forEach(radio => {
+                            radio.onchange = () => { selectedPeriod = radio.value; };
+                        });
+                        tableBox.dataset.selectedPeriod = selectedPeriod;
+                    } catch (err) {
+                        tableBox.innerHTML = `<div class="alert danger"><div>${h(err.message || 'تعذر تحميل جدول الدوام')}</div></div>`;
+                    }
+                };
+
+                if (scopeEl) scopeEl.onchange = refreshScope;
+                if (empEl) empEl.onchange = refreshShiftPreview;
+                if (branchEl) branchEl.onchange = refreshShiftPreview;
+                if (fromEl) fromEl.onchange = refreshShiftPreview;
+                if (toEl) toEl.onchange = refreshShiftPreview;
+                refreshScope();
+            },
+            onSubmit: async (data, { form }) => {
+                const scopeEmployee = data.scopeType === 'employee';
+                if (scopeEmployee && !data.empId) throw new Error('اختر موظفًا للمعالجة أو اختر نوع المعالجة «فرع / كل الفروع»');
+                const preview = await A.post('/attendance/processing-preview', {
+                    scopeType: data.scopeType,
+                    employeeId: scopeEmployee ? data.empId : '',
+                    branchId: data.branchId || '',
+                    from: data.from,
+                    to: data.to
+                });
+                const previewRows = preview.data || [];
+                if (!previewRows.length) throw new Error('لا توجد أيام حضور مطابقة للفترة المحددة');
+                const checkedPeriod = form && form.querySelector('[name="processingPeriodChoice"]:checked');
+                const periodName = checkedPeriod ? checkedPeriod.value : '';
+                const periodLabel = periodName ? `، الفترة: ${periodName}` : '، جميع فترات الدوام';
+                const scopeLabel = scopeEmployee ? `الموظف: ${A.employeeName(data.empId)}` : (data.branchId ? `الفرع: ${A.branchName(data.branchId)}` : 'كل الفروع');
+                const yes = await A.confirm({
+                    title: 'تأكيد المعالجة المجمعة',
+                    message: `${scopeLabel}<br>من ${A.date(data.from)} إلى ${A.date(data.to)}${periodLabel}<br>عدد الأيام المرصودة: ${previewRows.length}<br>هل تريد تنفيذ المعالجة؟`
+                });
+                if (!yes) return;
+                await A.post('/attendance/corrections/batch', {
+                    ...data,
+                    employeeId: scopeEmployee ? data.empId : '',
+                    branchId: data.branchId || '',
+                    periodName,
+                    lateConversionLeaveTypeId: data.lateConversionLeaveTypeId || data.leaveTypeId || ''
+                });
+                A.closeModal(); A.toast('تمت المعالجة المجمعة بنجاح'); if (onDone) onDone();
             }
         });
     }
@@ -1335,7 +1857,7 @@
                     } catch (err) { A.toast(err.message, 'error'); }
                 };
                 const correctBtn = document.getElementById('attCorrect');
-                if (correctBtn) correctBtn.onclick = () => openCorrectionModal(filters.employeeId || (A.options.employees()[0] || {}).value, A.today(), () => renderDaily(true));
+                if (correctBtn) correctBtn.onclick = () => openCorrectionModal('', A.today(), () => renderDaily(true));
                 A.bindActions({
                     markPresent: id => quickCorrection(id, rows, 'present', () => renderDaily(true)),
                     markHalf: id => quickCorrection(id, rows, 'half_day', () => renderDaily(true)),
@@ -1448,16 +1970,27 @@
                 if (token !== paintSeq) return;
                 const rows = store.corrections;
                 pane.innerHTML = `
-                    <div class="toolbar" style="padding:0 0 14px;border:0">
-                        <span class="small muted">كل معالجات البصمات مع حالة الاعتماد والسبب</span>
-                        <span class="grow"></span>
-                        ${A.can('attendance', 'edit') ? `<button class="btn btn-primary" id="cAdd">${A.icon('plus')} معالجة جديدة</button>` : ''}
+                    <div class="card card-pad mb">
+                        <div class="toolbar" style="padding:0 0 12px;border:0">
+                            <strong>${A.icon('refresh')} المعالجة الذكية للبصمات</strong>
+                            <span class="grow"></span>
+                            ${A.can('attendance', 'edit') ? `<button class="btn btn-primary" id="cAdd">${A.icon('plus')} معالجة موظف / فرع</button>` : ''}
+                        </div>
+                        <div class="toolbar" style="padding:0;border:0">
+                            <input type="date" id="corrFrom" value="${filters.from}"><span class="small muted">إلى</span><input type="date" id="corrTo" value="${filters.to}">
+                            <select id="corrBranch"><option value="">كل الفروع</option>${A.options.branches().map(o => `<option value="${h(o.value)}" ${filters.branchId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                            <select id="corrEmp"><option value="">كل الموظفين</option>${A.options.employees(filters.branchId).map(o => `<option value="${h(o.value)}" ${filters.employeeId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                            <button class="btn btn-sm" id="corrPreview">${A.icon('eye')} معاينة فترات الموظفين</button>
+                        </div>
+                        <div id="corrPreviewBox" class="mt"></div>
                     </div>
                     ${A.table({
                         columns: [
                             { key: 'date', label: 'التاريخ', render: r => A.date(r.date) },
                             { key: 'employeeName', label: 'الموظف', render: r => h(r.employeeName || A.employeeName(r.empId)) },
-                            { key: 'status', label: 'المعالجة', render: r => A.badge(r.status === 'present' ? 'present' : r.status === 'absent' ? 'absent' : r.status === 'leave' ? 'leave' : r.status === 'half_day' ? 'half_day' : 'present') },
+                            { key: 'status', label: 'المعالجة', render: r => A.badge(r.status === 'present' ? 'present' : r.status === 'absent' ? 'absent' : r.status === 'leave' ? 'leave' : r.status === 'half_day' ? 'half_day' : r.status === 'remote' ? 'remote' : r.status === 'task' ? 'task' : 'present') },
+                            { key: 'periodName', label: 'الفترة', render: r => h(r.periodName || 'كل الفترات') },
+                            { key: 'lateAction', label: 'التأخير', render: r => r.lateAction === 'convert' ? 'تحويل لإجازة' : r.lateAction === 'excuse' ? 'إلغاء التأخير' : r.lateAction === 'deduct' ? 'احتساب الخصم' : '—' },
                             { key: 'checkIn', label: 'الحضور', render: r => r.checkIn || '—' },
                             { key: 'checkOut', label: 'الانصراف', render: r => r.checkOut || '—' },
                             { key: 'reason', label: 'السبب', render: r => h(r.reason || '—') },
@@ -1473,7 +2006,37 @@
                         empty: 'لا توجد معالجات بصمات'
                     })}`;
                 const add = document.getElementById('cAdd');
-                if (add) add.onclick = () => openCorrectionModal((A.options.employees()[0] || {}).value, A.today(), () => renderCorrections(true));
+                if (add) add.onclick = () => openCorrectionModal('', A.today(), () => renderCorrections(true));
+                const previewBtn = document.getElementById('corrPreview');
+                if (previewBtn) previewBtn.onclick = async () => {
+                    const frm = document.getElementById('corrFrom').value;
+                    const to = document.getElementById('corrTo').value;
+                    const branchId = document.getElementById('corrBranch').value;
+                    const employeeId = document.getElementById('corrEmp').value;
+                    const box = document.getElementById('corrPreviewBox');
+                    if (!box) return;
+                    box.innerHTML = A.loading();
+                    try {
+                        const preview = await A.post('/attendance/processing-preview', {
+                            scopeType: employeeId ? 'employee' : 'branch',
+                            employeeId: employeeId || '', branchId: branchId || '', from: frm, to: to
+                        });
+                        const rows = preview.data || [];
+                        if (!rows.length) { box.innerHTML = '<div class="empty">لا توجد بيانات حضور للفترة المحددة</div>'; return; }
+                        const cols = [
+                            { key: 'date', label: 'التاريخ', render: r => A.date(r.date) },
+                            { key: 'employeeName', label: 'الموظف' },
+                            { key: 'shiftName', label: 'الدوام', render: r => h(r.shiftName || '—') },
+                            { key: 'periods', label: 'فترات الدوام والحالة', render: r => (r.shiftPeriods || []).length
+                                ? (r.shiftPeriods || []).map(p => `<span class="badge ${p.status === 'present' ? 'success' : p.status === 'late' ? 'warning' : ''}" style="margin:2px">${h(p.name || 'فترة')}: ${h(p.statusLabel || (p.in || p.out ? 'حاضر' : '—'))}</span>`).join('')
+                                : '<span class="muted">لا توجد فترات</span>' },
+                            { key: 'lateMinutes', label: 'التأخير', render: r => r.lateMinutes ? `${A.numFmt(r.lateMinutes)} د` : '—' },
+                            { key: 'earlyMinutes', label: 'المبكر', render: r => r.earlyMinutes ? `${A.numFmt(r.earlyMinutes)} د` : '—' },
+                            { key: 'status', label: 'حالة اليوم', render: r => A.badge(r.status) }
+                        ];
+                        box.innerHTML = A.table({ columns: cols, rows, empty: 'لا توجد بيانات' });
+                    } catch (err) { box.innerHTML = `<div class="alert danger"><div>${h(err.message)}</div></div>`; }
+                };
                 A.bindActions({
                     approve: async id => { await A.put(`/attendance/corrections/${id}/approve`); A.toast('تم الاعتماد'); renderCorrections(true); },
                     reject: async id => { await A.put(`/attendance/corrections/${id}/reject`, { reason: 'رفض من شاشة الحضور' }); A.toast('تم الرفض'); renderCorrections(true); },

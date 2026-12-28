@@ -1,10 +1,13 @@
 """تقارير نظام Tageep HRMS — منقولة من hrpro/src/reports.js."""
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
 from .engine import (LEAVE_STATUS_LABELS, attach_shift_periods, attendance_for, attendance_summary_for_employee,
-                     late_deduction_amount, period_slots, punch_minutes_index, shift_periods)
+                     employee_calculation_basis, employee_payroll_settings, employee_total_salary,
+                     employee_wage_summary, late_deduction_amount, payroll_rates, period_slots,
+                     punch_minutes_index, shift_periods)
 from .utils import date_only, month_range, num, round2, today_iso, working_dates
 
 REPORT_CATALOG = [
@@ -26,6 +29,7 @@ REPORT_CATALOG = [
 	{"id": "late_conversions", "name": "تحويل التأخير إلى إجازات", "category": "leaves", "icon": "exchange", "description": "ساعات التأخير التي تم تحويلها إلى إجازات شهريًا"},
 	{"id": "payroll_summary", "name": "ملخص الرواتب", "category": "payroll", "icon": "wallet", "description": "إجمالي الرواتب والخصومات والصافي حسب الفترة والفرع"},
 	{"id": "payslip_register", "name": "كشف الرواتب التفصيلي", "category": "payroll", "icon": "receipt", "description": "تفصيل كل كشف راتب ببنوده"},
+	{"id": "salary_deductions", "name": "تقرير خصومات الرواتب وصافي الراتب", "category": "payroll", "icon": "money", "description": "دقائق التأخير وأيام الغياب (الخام والفعّال حسب المعاملات) وبنود الخصومات وصافي الراتب لكل كشف"},
 	{"id": "department_report", "name": "تقرير الأقسام", "category": "organization", "icon": "building", "description": "عدد الموظفين وتكلفة الرواتب لكل قسم"},
 	{"id": "employee_list", "name": "كشف الموظفين", "category": "organization", "icon": "users", "description": "بيانات الموظفين الكاملة مع الفرع والقسم والراتب"},
 	{"id": "contract_expiry", "name": "العقود والمستندات المنتهية", "category": "organization", "icon": "file", "description": "العقود والمستندات القريبة من الانتهاء"},
@@ -120,9 +124,42 @@ COLUMNS = {
 	                    column("statusLabel", "الحالة")],
 	"payslip_register": [column("month", "الشهر"), column("year", "السنة"), column("employeeNumber", "الرقم"),
 	                     column("employeeName", "الموظف"), column("branchName", "الفرع"), column("baseSalary", "الراتب الأساسي", "money"),
-	                     column("totalAllowances", "البدلات", "money"), column("overtimeAmount", "الإضافي", "money"),
+	                     column("totalAllowances", "البدلات", "money"),
+	                     # [إضافة 2026-12-28] إجمالي الراتب وطريقة الاحتساب والأجور
+	                     column("totalSalary", "إجمالي الراتب", "money"),
+	                     column("calculationBasisLabel", "طريقة الاحتساب"),
+	                     column("dailyWage", "الأجر اليومي", "money"), column("hourlyWage", "الأجر بالساعة", "money"),
+	                     column("overtimeAmount", "الإضافي", "money"),
 	                     column("absenceDeduction", "خصم الغياب", "money"), column("lateDeduction", "خصم التأخير", "money"),
 	                     column("gosiEmployeeShare", "التأمينات", "money"), column("netSalary", "الصافي", "money")],
+	"salary_deductions": [
+		column("period", "الفترة"), column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
+		column("branchName", "الفرع"), column("departmentName", "القسم"), column("statusLabel", "الحالة"),
+		# [إضافة 2026-12-28] إجمالي الراتب وطريقة الاحتساب والأجور
+		column("totalSalary", "إجمالي الراتب", "money"),
+		column("calculationBasisLabel", "طريقة الاحتساب"),
+		column("dailyWage", "الأجر اليومي", "money"), column("hourlyWage", "الأجر بالساعة", "money"),
+		column("lateMinutes", "دقائق التأخير", "number"),
+		column("effectiveLateMinutes", "دقائق التأخير الفعّالة", "number"),
+		column("lateDeduction", "خصم التأخير", "money"),
+		column("earlyMinutes", "دقائق الانصراف المبكر", "number"),
+		column("earlyDeduction", "خصم الانصراف المبكر", "money"),
+		column("absentDays", "أيام الغياب", "number"),
+		column("effectiveAbsentDays", "أيام الغياب الفعّالة", "number"),
+		column("absenceDeduction", "خصم الغياب", "money"),
+		column("halfDays", "أيام نصف يوم", "number"),
+		column("halfDayDeduction", "خصم نصف اليوم", "money"),
+		column("unpaidLeaveDeduction", "خصم إجازة غير مدفوعة", "money"),
+		column("missingPunchDeduction", "خصم بصمات ناقصة", "money"),
+		column("gosiEmployeeShare", "التأمينات (حصة الموظف)", "money"),
+		column("advanceDeduction", "خصم السلف", "money"),
+		column("loanDeduction", "خصم القروض", "money"),
+		column("tax", "الضريبة", "money"),
+		column("otherDeductions", "خصومات أخرى", "money"),
+		column("grossSalary", "إجمالي المستحقات", "money"),
+		column("totalDeductionsAll", "إجمالي الخصومات", "money"),
+		column("netSalary", "صافي الراتب", "money"),
+	],
 	"fingerprint_sheet": [column("date", "التاريخ", "date"), column("employeeNumber", "الرقم"), column("employeeName", "الموظف"),
 	                     column("branchName", "الفرع"),
 	                     column("checkIn", "أول بصمة"), column("checkOut", "آخر بصمة"),
@@ -147,6 +184,10 @@ COLUMNS = {
 	"employee_list": [column("employeeNumber", "الرقم"), column("employeeName", "الموظف"), column("branchName", "الفرع"),
 	                  column("departmentName", "القسم"), column("jobTitle", "المسمى الوظيفي"),
 	                  column("joinDate", "تاريخ التعيين", "date"), column("baseSalary", "الراتب الأساسي", "money"),
+	                  # [إضافة 2026-12-28] إجمالي الراتب وطريقة الاحتساب والأجور
+	                  column("totalSalary", "إجمالي الراتب", "money"),
+	                  column("calculationBasisLabel", "طريقة الاحتساب"),
+	                  column("dailyWage", "الأجر اليومي", "money"), column("hourlyWage", "الأجر بالساعة", "money"),
 	                  column("statusLabel", "الحالة"), column("phone", "الهاتف")],
 	"contract_expiry": [column("type", "النوع"), column("employeeName", "الموظف"), column("title", "العنوان"),
 	                    column("endDate", "تاريخ الانتهاء", "date"), column("daysLeft", "الأيام المتبقية", "number")],
@@ -243,14 +284,63 @@ def weekday_name(day):
 
 
 def report_late_deduction(state, employee, row):
-	"""خصم التأخير/الانصراف المبكر المعروض في التقارير بنفس قواعد الرواتب."""
-	ps = state.get("payrollSettings") or {}
+	"""خصم التأخير/الانصراف المبكر المعروض في التقارير بنفس قواعد الرواتب وإعدادات الموظف الفعّالة."""
+	ps = employee_payroll_settings(state, employee)
 	if row.get("convertedToLeave") and ps.get("skipLateDeductionForConvertedLeave") is not False:
 		return 0.0
-	amount = late_deduction_amount(state, employee, row.get("lateMinutes"))
+	day = date_only(row.get("date")) or None
+	amount = late_deduction_amount(state, employee, row.get("lateMinutes"), day=day, ps=ps)
 	if ps.get("earlyDeductionEnabled") is not False:
-		amount += late_deduction_amount(state, employee, row.get("earlyMinutes"), minimum=0)
+		amount += late_deduction_amount(state, employee, row.get("earlyMinutes"), minimum=0, day=day, ps=ps)
 	return round2(amount)
+
+
+def employee_basis_label(employee):
+	return "على إجمالي الراتب" if employee_calculation_basis(employee) == "gross" else "على الراتب الأساسي"
+
+
+def slip_wage_info(state, slip, employee):
+	"""أجور الكشف المخزّنة، أو المحسوبة للكشوف القديمة (التي سبقت حقول الإجمالي وطريقة الاحتساب).
+
+	الكشوف القديمة حُسبت على الراتب الأساسي فقط؛ لذا تُعرض بطريقة «على الراتب الأساسي»
+	مع اشتقاق الأجر بالساعة من اليومي ودقائق العمل بدل تركها صفرًا.
+	"""
+	slip = slip or {}
+	ps = employee_payroll_settings(state, employee or {})
+	total = round2(num(slip.get("totalSalary")) or (num(slip.get("baseSalary")) + num(slip.get("totalAllowances"))))
+	has_snapshot = any(k in slip for k in ("totalSalary", "calculationBasis", "wageBasis", "hourlyWage"))
+	if slip.get("calculationBasis") in ("gross", "base"):
+		basis_name = slip.get("calculationBasis")
+	elif employee and employee_calculation_basis(employee):
+		basis_name = employee_calculation_basis(employee)
+	elif has_snapshot:
+		basis_name = "gross"
+	else:
+		basis_name = "gross"
+	wage_basis = (num(slip.get("wageBasis")) if slip.get("wageBasis") not in (None, "") else
+	              (num(slip.get("baseSalary")) if basis_name == "base" else total))
+	daily = num(slip.get("dailyWage")) if slip.get("dailyWage") not in (None, "") else 0.0
+	if not daily:
+		if ps.get("dailyWageBasis") == "working_days":
+			frm, to = date_only(slip.get("fromDate")), date_only(slip.get("toDate"))
+			days = len(working_dates(frm, to, state.get("holidays") or [], state.get("settings") or {})) if frm and to else 0
+			daily = wage_basis / days if days > 0 else wage_basis / 30.0
+		else:
+			daily = wage_basis / 30.0
+	work_minutes = num(slip.get("workMinutesPerDay") or ps.get("workMinutesPerDay"), 480) or 480
+	if slip.get("hourlyWage") not in (None, ""):
+		hourly = num(slip.get("hourlyWage"))
+	else:
+		hourly = daily / (work_minutes / 60.0) if work_minutes else 0.0
+	return {
+		"totalSalary": total,
+		"calculationBasis": basis_name,
+		"calculationBasisLabel": "على إجمالي الراتب" if basis_name == "gross" else "على الراتب الأساسي",
+		"wageBasis": round2(wage_basis),
+		"dailyWage": round2(daily),
+		"hourlyWage": round2(hourly),
+		"workMinutesPerDay": work_minutes,
+	}
 
 
 def period_columns(state, rows, with_confirm=False):
@@ -396,11 +486,13 @@ def run_report(state, report_id, filters=None, columns=None):
 				             "convertedToLeave": "نعم" if r.get("convertedToLeave") else "لا"})
 				rows.append(base)
 			elif report_id == "absence_report":
-				wage = num(emp.get("baseSalary"))
-				factor = num((state.get("payrollSettings") or {}).get("absenceDeductionDays"), 1)
+				# [تعديل 2026-12-28] الخصم بوعاء أجر الموظف وإعداداته الفعّالة (وفق method الاحتساب)
+				emp_ps = employee_payroll_settings(state, emp)
+				day_wage, _minute, _hour = payroll_rates(state, emp, day=r.get("date"), ps=emp_ps)
+				factor = num(emp_ps.get("absenceDeductionDays"), num((state.get("settings") or {}).get("absentDeductionDays"), 1))
 				portion = num(r.get("dayPortion"), 1) or 1
 				base.update({"dayPortion": portion,
-				             "deduction": round2(portion * (wage / 30.0) * factor)})
+				             "deduction": round2(portion * day_wage * factor)})
 				rows.append(base)
 			elif report_id == "missing_punches":
 				if r.get("status") == "missing_punch":
@@ -417,10 +509,17 @@ def run_report(state, report_id, filters=None, columns=None):
 					rows.append(base)
 			else:
 				if num(r.get("overtimeMinutes")) > 0:
-					hourly = num(emp.get("baseSalary")) / 30.0 / 8.0
+					# [تعديل 2026-12-28] قيمة الإضافي بأجر الساعة الفعّال للموظف ومعاملات إعداداته
+					emp_ps = employee_payroll_settings(state, emp)
+					_day, _minute, hourly = payroll_rates(state, emp, day=r.get("date"), ps=emp_ps)
+					overtime_amount = 0.0
+					if emp_ps.get("overtimeEnabled") is not False and not (
+							emp_ps.get("overtimeRequiresApproval") and emp.get("overtimeApproved") is not True):
+						multiplier = num(emp_ps.get("overtimeMultiplier"), 1.5)
+						overtime_amount = round2(num(r.get("overtimeMinutes")) / 60.0 * hourly * multiplier)
 					base.update({"overtimeMinutes": round2(r.get("overtimeMinutes")),
 					             "statusLabel": STATUS_LABELS.get(r.get("status"), r.get("status") or ""),
-					             "amount": round2(num(r.get("overtimeMinutes")) / 60.0 * hourly * 1.5)})
+					             "amount": overtime_amount})
 					rows.append(base)
 
 	elif report_id in ("monthly_attendance", "attendance_compliance"):
@@ -538,11 +637,12 @@ def run_report(state, report_id, filters=None, columns=None):
 			if num(bal.get("balance")) <= 0 or not keep(bal.get("employeeId")):
 				continue
 			emp = employees.get(bal.get("employeeId")) or {}
-			wage = num(emp.get("baseSalary"))
+			# [تعديل 2026-12-28] الالتزام المالي بالإجازات بالأجر اليومي الفعّال (حسب طريقة الاحتساب والإعدادات)
+			day_wage, _minute, _hour = payroll_rates(state, emp, day=to)
 			rows.append({
 				"employeeName": emp.get("name") or "", "leaveType": (leave_types.get(bal.get("leaveTypeId")) or {}).get("name") or "",
-				"balance": round2(bal.get("balance")), "dailyWage": round2(wage / 30.0),
-				"liability": round2(num(bal.get("balance")) * wage / 30.0),
+				"balance": round2(bal.get("balance")), "dailyWage": round2(day_wage),
+				"liability": round2(num(bal.get("balance")) * day_wage),
 			})
 
 	elif report_id == "late_conversions":
@@ -574,9 +674,14 @@ def run_report(state, report_id, filters=None, columns=None):
 				"netSalary": round2(slip.get("netSalary")), "statusLabel": PS_STATUS.get(slip.get("status"), slip.get("status") or ""),
 			}
 			if report_id == "payslip_register":
+				emp_register = employees.get(slip.get("employeeId")) or {}
+				wage = slip_wage_info(state, slip, emp_register)
 				base.update({
 					"month": slip.get("month"), "year": slip.get("year"),
 					"baseSalary": round2(slip.get("baseSalary")), "totalAllowances": round2(slip.get("totalAllowances")),
+					"totalSalary": wage["totalSalary"],
+					"calculationBasisLabel": wage["calculationBasisLabel"],
+					"dailyWage": wage["dailyWage"], "hourlyWage": wage["hourlyWage"],
 					"overtimeAmount": round2(slip.get("overtimeAmount")), "absenceDeduction": round2(slip.get("absenceDeduction")),
 					"lateDeduction": round2(slip.get("lateDeduction")), "gosiEmployeeShare": round2(slip.get("gosiEmployeeShare")),
 				})
@@ -586,6 +691,101 @@ def run_report(state, report_id, filters=None, columns=None):
 					if name:
 						base["_allowances"][name] = round2(num(base["_allowances"].get(name)) + num(item.get("amount")))
 			rows.append(base)
+
+	elif report_id == "salary_deductions":
+		# [إضافة 2026-12-28] تقرير خصومات الرواتب: الكميات الخام والفعّالة (× المعامل) من القسيمة
+		# محفوظة، والمبالغ من كشف الراتب نفسه؛ عمودا «الفعّالة» يعكسان إعدادات المعامل الحالية.
+		has_range = bool(filters.get("from") or filters.get("to") or filters.get("fromDate") or filters.get("toDate"))
+		period_id = str(filters.get("periodId") or "").strip()
+		periods_map = {p.get("id"): p for p in state.get("payrollPeriods") or []}
+		# [تعديل 2026-12-28] عند اختيار فترة محددة تكون هي المرجع بدل نطاق التاريخ العام،
+		# وعند تمرير شهر/سنة فقط يُشتق نطاق التاريخ منهما بدل افتراض الشهر الحالي.
+		month = int(num(filters.get("month"))) if filters.get("month") and not has_range and not period_id else None
+		year = int(num(filters.get("year"))) if filters.get("year") and not has_range and not period_id else None
+		range_from, range_to = frm, to
+		if period_id:
+			selected_period = periods_map.get(period_id) or {}
+			range_from = date_only(selected_period.get("fromDate")) or ""
+			range_to = date_only(selected_period.get("toDate")) or ""
+		elif not has_range and (month or year):
+			derived = month_range(year or datetime.now().year, month or datetime.now().month)
+			range_from, range_to = derived["from"], derived["to"]
+		status_filter = str(filters.get("status") or "").strip()
+		settings = state.get("settings") or {}
+		for slip in state.get("payslips") or []:
+			emp_slip = employees.get(slip.get("employeeId")) or {}
+			# [تعديل 2026-12-28] معاملات كل موظف الفعّالة بدل الإعدادات العامة
+			ps = employee_payroll_settings(state, emp_slip)
+			late_multiplier = num(ps.get("lateDeductionMultiplier"), 1)
+			late_mode = ps.get("lateDeductionMode") or "per_minute"
+			absence_factor = num(ps.get("absenceDeductionDays"), num(settings.get("absentDeductionDays"), 1))
+			if branch_id and (slip.get("branchId") or emp_slip.get("branchId") or "") != branch_id:
+				continue
+			if department_id and (slip.get("departmentId") or emp_slip.get("departmentId") or "") != department_id:
+				continue
+			if shift_id and (emp_slip.get("shiftId") or "") != shift_id:
+				continue
+			if employee_id and slip.get("employeeId") != employee_id:
+				continue
+			if period_id and slip.get("periodId") != period_id:
+				continue
+			if month and num(slip.get("month")) != month:
+				continue
+			if year and num(slip.get("year")) != year:
+				continue
+			if status_filter and (slip.get("status") or "") != status_filter:
+				continue
+			period = periods_map.get(slip.get("periodId")) or {}
+			slip_from = date_only(slip.get("fromDate") or period.get("fromDate"))
+			slip_to = date_only(slip.get("toDate") or period.get("toDate"))
+			if not slip_from or not slip_to:
+				range_ = month_range(int(num(slip.get("year")) or datetime.now().year),
+				                     int(num(slip.get("month")) or datetime.now().month))
+				slip_from, slip_to = range_["from"], range_["to"]
+			if (range_from and slip_to < range_from) or (range_to and slip_from > range_to):
+				continue
+			late_raw = round2(slip.get("lateMinutes"))
+			if late_raw <= 0 or late_mode == "none":
+				late_effective = 0.0
+			elif late_mode == "per_hour_block":
+				late_effective = round2(math.ceil(late_raw / 60.0) * 60 * late_multiplier)
+			else:
+				late_effective = round2(late_raw * late_multiplier)
+			absent_raw = round2(slip.get("absentDays"))
+			wage = slip_wage_info(state, slip, emp_slip)
+			rows.append({
+				"period": "%s/%s" % (slip.get("month"), slip.get("year")),
+				"employeeNumber": slip.get("employeeNumber") or emp_slip.get("employeeNumber") or "",
+				"employeeName": slip.get("employeeName") or emp_slip.get("name") or "",
+				"branchName": (branches.get(slip.get("branchId") or emp_slip.get("branchId")) or {}).get("name") or "",
+				"departmentName": (departments.get(slip.get("departmentId") or emp_slip.get("departmentId")) or {}).get("name") or "",
+				"statusLabel": PS_STATUS.get(slip.get("status"), slip.get("status") or ""),
+				"totalSalary": wage["totalSalary"],
+				"calculationBasisLabel": wage["calculationBasisLabel"],
+				"wageBasis": wage["wageBasis"],
+				"dailyWage": wage["dailyWage"],
+				"hourlyWage": wage["hourlyWage"],
+				"lateMinutes": late_raw, "effectiveLateMinutes": late_effective,
+				"lateDeduction": round2(slip.get("lateDeduction")),
+				"earlyMinutes": round2(slip.get("earlyMinutes")),
+				"earlyDeduction": round2(slip.get("earlyDeduction")),
+				"absentDays": absent_raw,
+				"effectiveAbsentDays": round2(absent_raw * absence_factor),
+				"absenceDeduction": round2(slip.get("absenceDeduction")),
+				"halfDays": round2(slip.get("halfDays")),
+				"halfDayDeduction": round2(slip.get("halfDayDeduction")),
+				"unpaidLeaveDeduction": round2(slip.get("unpaidLeaveDeduction")),
+				"missingPunchDeduction": round2(slip.get("missingPunchDeduction")),
+				"gosiEmployeeShare": round2(slip.get("gosiEmployeeShare")),
+				"advanceDeduction": round2(slip.get("advanceDeduction")),
+				"loanDeduction": round2(slip.get("loanDeduction")),
+				"tax": round2(slip.get("tax")),
+				"otherDeductions": round2(num(slip.get("otherDeductions")) + num(slip.get("manualDeductions"))
+				                         + num(slip.get("variableDeductionsTotal"))),
+				"grossSalary": round2(slip.get("grossSalary")),
+				"totalDeductionsAll": round2(slip.get("totalDeductionsAll")),
+				"netSalary": round2(slip.get("netSalary")),
+			})
 
 	elif report_id == "department_report":
 		agg = {}
@@ -597,22 +797,28 @@ def run_report(state, report_id, filters=None, columns=None):
 			                            "departmentName": (departments.get(key) or {}).get("name") or "بدون قسم",
 			                            "branchName": (branches.get(emp.get("branchId")) or {}).get("name") or ""})
 			item["employees"] += 1
-			item["total"] += num(emp.get("baseSalary"))
+			# [تعديل 2026-12-28] تكلفة الرواتب = إجمالي الراتب (الأساسي + البدلات الفعّالة)
+			item["total"] += employee_total_salary(state, emp, to)
 		for item in agg.values():
 			rows.append({"departmentName": item["departmentName"], "branchName": item["branchName"],
 			             "employees": item["employees"], "totalSalaries": round2(item["total"]),
 			             "averageSalary": round2(item["total"] / item["employees"]) if item["employees"] else 0})
 
 	elif report_id == "employee_list":
+		day = today_iso()
 		for emp_id, emp in employees.items():
 			if not keep(emp_id):
 				continue
+			wage = employee_wage_summary(state, emp, day)
 			rows.append({
 				"employeeNumber": emp.get("employeeNumber") or "", "employeeName": emp.get("name") or "",
 				"branchName": (branches.get(emp.get("branchId")) or {}).get("name") or "",
 				"departmentName": (departments.get(emp.get("departmentId")) or {}).get("name") or "",
 				"jobTitle": emp.get("jobTitle") or "", "joinDate": emp.get("joinDate") or "",
-				"baseSalary": round2(emp.get("baseSalary")), "statusLabel": EMP_STATUS.get(emp.get("status"), emp.get("status") or ""),
+				"baseSalary": round2(emp.get("baseSalary")),
+				"totalSalary": wage["totalSalary"], "calculationBasisLabel": wage["calculationBasisLabel"],
+				"dailyWage": wage["dailyWage"], "hourlyWage": wage["hourlyWage"],
+				"statusLabel": EMP_STATUS.get(emp.get("status"), emp.get("status") or ""),
 				"phone": emp.get("phone") or "",
 			})
 

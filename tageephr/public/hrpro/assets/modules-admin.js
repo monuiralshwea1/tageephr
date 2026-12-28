@@ -11,7 +11,9 @@
 
     A.registerRoutes([
         { path: 'payroll', module: 'payroll', label: 'الرواتب', subtitle: 'مسير الرواتب والكشوف والإعدادات', icon: 'wallet', group: 'الرواتب والمالية', permission: 'payroll' },
-        { path: 'compensation', module: 'compensation', label: 'المستحقات والخصومات', subtitle: 'البدلات والحوافز والسلف والقروض', icon: 'credit', group: 'الرواتب والمالية', permission: 'compensation' },
+        { path: 'compensation', module: 'compensation', label: 'المستحقات والخصومات', subtitle: 'البدلات والحوافز والسلف والقروض والمخالفات والمتغيرات والتعميمات والملاحظات', icon: 'credit', group: 'الرواتب والمالية', permission: 'compensation' },
+        // [إضافة 2026-12-26] مسار مخفي للتوافق مع روابط الإشعارات القديمة #/notes يفتح تبويب الملاحظات داخل المستحقات والخصومات
+        { path: 'notes', module: 'compensation', label: 'الملاحظات', subtitle: 'توثيق وقائع الموظفين بالأدلة', hidden: true, permission: 'notes' },
         { path: 'reports', module: 'reports', label: 'التقارير', subtitle: 'تقارير يومية وشهرية وبصمة قابلة للتخصيص', icon: 'chart', group: 'التحليل والمتابعة', permission: 'reports' },
         { path: 'notifications', module: 'notifications', label: 'الإشعارات', subtitle: 'تنبيهات ذكية للموارد البشرية', icon: 'bell', group: 'التحليل والمتابعة', permission: 'notifications' },
         { path: 'users', module: 'users', label: 'المستخدمون والصلاحيات', subtitle: 'الحسابات والأدوار وسجل التدقيق', icon: 'shield', group: 'الإدارة', permission: 'users' },
@@ -66,7 +68,18 @@
     const PERM_MODULE_TABS = {
         get accounts() { return A.accountTabs || []; },
         users: USER_TABS,
-        settings: SETTINGS_TABS
+        settings: SETTINGS_TABS,
+        // [تعديل 2026-12-27] صلاحية مستقلة لكل واجهة داخل مديوال المستحقات والخصومات
+        compensation: [
+            { id: 'allowances', label: 'أنواع البدلات' },
+            { id: 'deductions', label: 'أنواع الخصومات' },
+            { id: 'assignments', label: 'بدلات وخصومات الموظفين' },
+            { id: 'incentives', label: 'الحوافز والمكافآت' },
+            { id: 'advances', label: 'السلف' },
+            { id: 'loans', label: 'القروض' },
+            { id: 'insurance', label: 'التأمينات' },
+            { id: 'secret_incentives', label: 'الحافز الخاص السري' }
+        ]
     };
     const moduleTabLabel = (module, id) => {
         const tab = (PERM_MODULE_TABS[module] || []).find(t => t.id === id);
@@ -94,7 +107,16 @@
         link_fingerprint: 'ربط بصمة', unlink_fingerprint: 'فصل بصمة',
         activate: 'تفعيل', deactivate: 'إيقاف', submit: 'إرسال', archive: 'أرشفة',
         accept: 'قبول', review: 'مراجعة', reply: 'رد', reset: 'إعادة تعيين',
-        sync: 'مزامنة', download: 'تنزيل', upload: 'رفع'
+        sync: 'مزامنة', download: 'تنزيل', upload: 'رفع',
+        // [إضافة 2026-12-26] تسميات إجراءات نافذة الملاحظات
+        create_draft: 'إنشاء مسودة ملاحظة', finalize: 'حفظ ملاحظة نهائية', update_draft: 'تعديل مسودة ملاحظة',
+        status_reviewed: 'مراجعة ملاحظة', status_saved: 'حفظ ملاحظة', status_converted: 'تحويل ملاحظة لمخالفة',
+        cancel_note: 'إلغاء ملاحظة', direct_note: 'توجيه ملاحظة للموظف',
+        delete_blocked: 'محاولة حذف ملاحظة (مرفوضة)', locked_edit_blocked: 'محاولة تعديل سجل مقفل (مرفوضة)',
+        type_create: 'إضافة نوع ملاحظة', type_update: 'تعديل نوع ملاحظة', type_delete_blocked: 'محاولة حذف نوع ملاحظة (مرفوضة)',
+        settings_update: 'تحديث إعدادات الملاحظات', message_retry: 'إعادة محاولة إرسال رسالة',
+        // [إضافة 2026-12-28] تسميات إجراءات الأمان المضافة في سجل التدقيق
+        forbidden: 'محاولة وصول مرفوضة (403)', server_error: 'خطأ في النظام (500)'
     };
     const AUDIT_COLLECTION_LABELS = {
         attendanceDaily: 'الحضور اليومي',
@@ -120,7 +142,15 @@
         archivedReports: 'التقارير المؤرشفة', sentReports: 'التقارير المرسلة',
         approvalRequests: 'طلبات الاعتماد', branches: 'الفروع', departments: 'الأقسام',
         jobGrades: 'الرتب الوظيفية', workShifts: 'أوقات الدوام', holidays: 'العطلات الرسمية',
-        documentTypes: 'أنواع المستندات'
+        documentTypes: 'أنواع المستندات',
+        // [إضافة 2026-12-26] مجموعات نافذة الملاحظات
+        notes: 'الملاحظات', noteTypes: 'أنواع الملاحظات', noteLog: 'سجل عمليات الملاحظات',
+        noteMessages: 'رسائل الملاحظات', noteAlerts: 'تنبيهات الملاحظات',
+        // [إضافة 2026-12-26] مجموعات النوافذ الجديدة
+        violations: 'المخالفات', violationDegrees: 'درجات المخالفات',
+        financialVariables: 'المتغيرات المالية', variableTypes: 'أنواع المتغيرات المالية',
+        circulars: 'التعميمات', circularTypes: 'أنواع التعميمات', incentiveTypes: 'أنواع الحوافز',
+        controlLog: 'سجل عمليات النوافذ', controlMessages: 'رسائل النوافذ'
     };
     // [تعديل 2026-12-23] التسميات المشتركة مع التبويبات والوحدات تُقرأ من مصدرها بدل تكرارها
     const AUDIT_SHARED_COLLECTION_LABELS = {
@@ -146,10 +176,27 @@
 
     function payslipHtml(slip, employee) {
         const settings = A.state.data.settings || {};
+        // [تعديل 2026-12-28] إعدادات الرواتب الفعّالة للموظف (العامة + تخصيصاته)
+        const empPs = (employee && employee.effectivePayrollSettings) || {};
+        const effectivePs = { ...(A.state.data.payrollSettings || {}), ...empPs };
+        // [تعديل 2026-12-28] الكشوف القديمة (قبل حقول الإجمالي/طريقة الاحتساب) حُسبت على الراتب الأساسي
+        const employeeBasis = employee && (employee.calculationBasis === 'gross' || employee.calculationBasis === 'base')
+            ? employee.calculationBasis : 'gross';
+        const slipBasis = (slip.calculationBasis === 'gross' || slip.calculationBasis === 'base')
+            ? slip.calculationBasis : employeeBasis;
+        const slipTotal = (slip.totalSalary !== undefined && slip.totalSalary !== null)
+            ? A.num(slip.totalSalary) : (A.num(slip.baseSalary) + A.num(slip.totalAllowances));
+        const slipWorkMinutes = A.num(slip.workMinutesPerDay) || A.num(effectivePs.workMinutesPerDay) || 480;
+        const slipDaily = (slip.dailyWage !== undefined && slip.dailyWage !== null)
+            ? A.num(slip.dailyWage) : (slipBasis === 'base' ? A.num(slip.baseSalary) : slipTotal) / 30;
+        const slipHourly = (slip.hourlyWage !== undefined && slip.hourlyWage !== null)
+            ? A.num(slip.hourlyWage) : (slipWorkMinutes ? slipDaily / (slipWorkMinutes / 60) : 0);
         const earnings = [];
         earnings.push({ name: 'الراتب الأساسي (حسب أيام الاستحقاق)', amount: slip.basicEarning });
         for (const a of slip.allowances || []) earnings.push({ name: a.name, amount: a.amount });
-        for (const inc of slip.incentives || []) earnings.push({ name: 'حافز / مكافأة', amount: inc.amount });
+        for (const inc of slip.incentives || []) earnings.push({ name: inc.type ? `حافز / مكافأة — ${inc.type}` : 'حافز / مكافأة', amount: inc.amount });
+        // [إضافة 2026-12-26] المتغيرات المالية المعتمدة في الكشف
+        for (const v of slip.financialVariables || []) if (v.direction === 'addition') earnings.push({ name: `متغير مالي — ${v.typeName || v.number || ''}`, amount: v.amount });
         if (A.num(slip.overtimeAmount)) earnings.push({ name: `بدل عمل إضافي (${A.numFmt(slip.overtimeMinutes)} دقيقة)`, amount: slip.overtimeAmount });
         for (const item of slip.items || []) if (item.type === 'earning') earnings.push({ name: item.name, amount: item.amount });
         const deductions = [];
@@ -164,6 +211,8 @@
         if (A.num(slip.advanceDeduction)) deductions.push({ name: 'خصم سلف', amount: slip.advanceDeduction });
         if (A.num(slip.loanDeduction)) deductions.push({ name: 'خصم قروض', amount: slip.loanDeduction });
         for (const d of slip.otherDeductionsList || []) deductions.push({ name: d.name, amount: d.amount });
+        // [إضافة 2026-12-26] خصومات المتغيرات المالية
+        for (const v of slip.financialVariables || []) if (v.direction !== 'addition') deductions.push({ name: `متغير مالي — ${v.typeName || v.number || ''}`, amount: v.amount });
         for (const item of slip.items || []) if (item.type === 'deduction') deductions.push({ name: item.name, amount: item.amount });
         const rowsOf = list => list.length ? list.map(i => `<tr><td>${h(i.name)}</td><td style="text-align:left">${money(i.amount)}</td></tr>`).join('') : '<tr><td colspan="2" class="muted">—</td></tr>';
         return `<div class="payslip">
@@ -178,6 +227,8 @@
                     <div>الرقم: ${h(slip.employeeNumber || '—')}</div>
                     <div>${h(A.branchName(slip.branchId))} / ${h(A.deptName(slip.departmentId))}</div>
                     <div class="small">أيام العمل: ${A.numFmt(slip.totalWorkingDays)} • الحضور: ${A.numFmt(slip.presentDays)} • الإجازات: ${A.numFmt(slip.paidLeaveDays, 1)}</div>
+                    ${(slip.dailyWage !== undefined || slip.totalSalary !== undefined) ? `<div class="small">إجمالي الراتب: ${money(slipTotal)} • طريقة الاحتساب: ${h(slipBasis === 'base' ? 'على الراتب الأساسي' : 'على إجمالي الراتب')}</div>
+                    <div class="small">الأجر اليومي: ${money(slipDaily)} • الأجر بالساعة: ${money(slipHourly)}${slipWorkMinutes ? ` • دقائق العمل اليومية: ${A.numFmt(slipWorkMinutes)}` : ''}</div>` : ''}
                 </div>
             </div>
             <div class="payslip-cols">
@@ -186,7 +237,9 @@
             </div>
             <table><tbody>
                 <tr class="net"><td>صافي الراتب المستحق</td><td style="text-align:left">${A.money(slip.netSalary)}</td></tr>
-                ${A.state.data.payrollSettings.payslipShowEmployerContributions !== false && A.num(slip.gosiEmployerShare) ? `<tr><td class="small">حصة المنشأة في التأمينات (لا تُخصم من الموظف)</td><td style="text-align:left" class="small">${money(slip.gosiEmployerShare)}</td></tr>` : ''}
+                <!-- [إضافة 2026-12-28] تفقيط صافي الراتب بالكلمات العربية -->
+                <tr><td colspan="2"><span class="small muted">المبلغ المستحق بالكلمات: </span><strong>${h(A.amountInWords(slip.netSalary))}</strong></td></tr>
+                ${effectivePs.payslipShowEmployerContributions !== false && A.num(slip.gosiEmployerShare) ? `<tr><td class="small">حصة المنشأة في التأمينات (لا تُخصم من الموظف)</td><td style="text-align:left" class="small">${money(slip.gosiEmployerShare)}</td></tr>` : ''}
             </tbody></table>
             <div class="payslip-sign"><span>توقيع الموظف: ____________________</span><span>توقيع الموارد البشرية: ____________________</span></div>
             ${settings.payslipFooterNote ? `<div class="small" style="color:#64748b;margin-top:12px">${h(settings.payslipFooterNote)}</div>` : ''}
@@ -467,97 +520,23 @@
 
             const renderSettings = async () => {
                 startPaint();
+                // [تعديل 2026-12-28] استخدام مواصفات حقول إعدادات الرواتب المشتركة مع استمارة الموظف
+                // حتى تكون قائمة الحقول وحفظها مصدرًا واحدًا في الجهتين.
                 const ps = A.state.data.payrollSettings || {};
-                const field = (key, label, type = 'number', extra = {}) => {
-                    const value = ps[key] !== undefined ? ps[key] : '';
-                    if (type === 'checkbox') return `<div class="field"><label>${h(label)}</label><label class="switch"><input type="checkbox" id="ps_${key}" ${value ? 'checked' : ''}> ${h(extra.text || 'مفعّل')}</label></div>`;
-                    if (type === 'select') return `<div class="field"><label>${h(label)}</label><select id="ps_${key}">${extra.options.map(o => `<option value="${h(o.value)}" ${String(value) === String(o.value) ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select></div>`;
-                    if (type === 'textarea') return `<div class="field full"><label>${h(label)}</label><textarea id="ps_${key}" rows="4">${h(value)}</textarea><div class="help">${h(extra.help || '')}</div></div>`;
-                    return `<div class="field"><label>${h(label)}</label><input type="${type}" step="${extra.step || '0.01'}" id="ps_${key}" value="${h(value)}" ${extra.min !== undefined ? `min="${extra.min}"` : ''}></div>`;
-                };
                 pane.innerHTML = `
                     <form id="paySettingsForm">
-                        <div class="form-grid">
-                            <div class="form-section full"><h4>${A.icon('wallet')} نمط الكشوف والدوام</h4></div>
-                            ${field('payslipMode', 'طريقة إنشاء الكشوف', 'select', { options: [{ value: 'auto', label: 'تلقائي — لكل الموظفين' }, { value: 'manual', label: 'يدوي — اختيار الموظفين' }] })}
-                            ${field('autoGenerateDay', 'يوم التوليد المقترح شهريًا')}
-                            ${field('workMinutesPerDay', 'دقائق العمل اليومية')}
-                            ${field('dailyWageBasis', 'أساس الأجر اليومي', 'select', { options: [{ value: 'monthly_30', label: 'الراتب ÷ 30' }, { value: 'working_days', label: 'الراتب ÷ أيام العمل' }] })}
-                            <div class="form-section full"><h4>${A.icon('clock')} التأخير والغياب</h4></div>
-                            ${field('lateDeductionMode', 'طريقة خصم التأخير', 'select', { options: [{ value: 'none', label: 'بدون خصم مالي' }, { value: 'per_minute', label: 'لكل دقيقة' }, { value: 'per_hour_block', label: 'لكل ساعة أو جزء منها' }] })}
-                            ${field('lateDeductionMultiplier', 'خصم كل دقيقة تأخير (1 = دقيقة بدقيقة، 1.5 = دقيقة ونصف، 2 = دقيقتين)', 'number', { step: '0.5' })}
-                            ${field('lateDeductionMinimumMinutes', 'أقل دقائق تستوجب الخصم')}
-                            ${field('earlyDeductionEnabled', 'خصم الانصراف المبكر بنفس معامل التأخير', 'checkbox', { text: 'مفعّل' })}
-                            ${field('halfDayDeductionFactor', 'خصم نصف اليوم (0.5 = نصف يوم من الأجر، 1 = يوم كامل)')}
-                            ${field('unpaidLeaveDeduction', 'خصم الإجازة غير المدفوعة', 'checkbox', { text: 'مفعّل' })}
-                            ${field('absenceDeductionDays', 'خصم كل يوم غياب (1 = يوم بيوم، 2 = يوم بيومين، 0.5 = نصف يوم)')}
-                            ${field('missingPunchDeductionEnabled', 'خصم البصمات والتأكيد الناقص بأوزان الفترات', 'checkbox', { text: 'مفعّل' })}
-                            ${field('missingPunchDeductionFactor', 'أيام الخصم عن كل يوم بصمته أو تأكيده ناقص (1 = يوم بيوم)')}
-                            ${field('skipLateDeductionForConvertedLeave', 'إلغاء الخصم المالي للتأخير المحوّل لإجازة', 'checkbox', { text: 'مفعّل' })}
-                            <div class="form-section full"><h4>${A.icon('fingerprint')} أوزان بصمات الفترة</h4></div>
-                            ${field('periodPunchWeightEntry', 'وزن بصمة الدخول % من حصة الفترة')}
-                            ${field('periodPunchWeightExit', 'وزن بصمة الخروج % من حصة الفترة')}
-                            ${field('periodConfirmWeight', 'وزن بصمة التأكيد % من حصة الفترة')}
-                            <div class="field full"><div class="help">مثال: دخول 38٪ + خروج 38٪ + تأكيد 24٪ = حصة الفترة كاملة. في الدوام ذي الفترتين تكون حصة كل فترة نصف يوم (0.5)، أي 0.19 دخول + 0.19 خروج + 0.12 تأكيد. تأكيد ناقص في فترة = خصم 0.12 من اليوم (بأجر اليوم × الأيام المحددة أعلاه)، وتأخر التأكيد داخل السماح ينقص وزن التأكيد بنسبته. الفترة غير المطالبة بالتأكيد تُعاد فيها الأوزان مناصفة بين الدخول والخروج.</div></div>
-                            <div class="form-section full"><h4>${A.icon('plus')} العمل الإضافي</h4></div>
-                            ${field('overtimeEnabled', 'احتساب الإضافي', 'checkbox', { text: 'مفعّل' })}
-                            ${field('overtimeCountEarlyArrival', 'احتساب الحضور المبكر إضافيًا', 'checkbox', { text: 'مفعّل' })}
-                            ${field('overtimeCountLateDeparture', 'احتساب الخروج المتأخر إضافيًا', 'checkbox', { text: 'مفعّل' })}
-                            ${field('overtimeMultiplier', 'معامل الإضافي العادي')}
-                            ${field('overtimeHolidayMultiplier', 'معامل الإضافي في العطلات')}
-                            ${field('overtimeMinMinutes', 'أقل دقائق إضافي مستحقة')}
-                            ${field('overtimeRequiresApproval', 'يتطلب اعتماد الإضافي', 'checkbox', { text: 'مفعّل' })}
-                            <div class="form-section full"><h4>${A.icon('shield')} التأمينات والضرائب</h4></div>
-                            ${field('gosiEnabled', 'تطبيق التأمينات', 'checkbox', { text: 'مفعّل' })}
-                            ${field('gosiBaseIncludesAllowances', 'احتساب البدلات في وعاء التأمينات', 'checkbox', { text: 'مفعّل' })}
-                            ${field('taxEnabled', 'تطبيق الضريبة', 'checkbox', { text: 'مفعّل' })}
-                            ${field('taxMode', 'طريقة الضريبة', 'select', { options: [{ value: 'flat', label: 'نسبة ثابتة' }, { value: 'brackets', label: 'شرائح تصاعدية' }] })}
-                            ${field('taxBrackets', 'شرائح الضريبة', 'textarea', { help: 'صيغة JSON: [{"upTo":5000,"rate":0},{"upTo":10000,"rate":5}] — اتركها فارغة للنسبة الثابتة' })}
-                            ${field('maxDeductionPercentOfGross', 'سقف الاستقطاعات من الإجمالي % (0 = بدون سقف)')}
-                            ${field('advanceMaxPercentOfSalary', 'سقف السلف من الراتب %')}
-                            ${field('loanRespectRemaining', 'عدم تجاوز المتبقي من القرض', 'checkbox', { text: 'مفعّل' })}
-                            <div class="form-section full"><h4>${A.icon('checkCircle')} نهاية الخدمة والمحاسبة</h4></div>
-                            ${field('eosEnabled', 'احتساب مكافأة نهاية الخدمة', 'checkbox', { text: 'مفعّل' })}
-                            ${field('eosFirstFiveYearsDays', 'أيام مكافأة كل سنة (أول 5 سنوات)')}
-                            ${field('eosAfterFiveYearsDays', 'أيام مكافأة كل سنة (بعد 5 سنوات)')}
-                            ${field('journalEntriesEnabled', 'توليد قيود محاسبية عند الصرف', 'checkbox', { text: 'مفعّل' })}
-                            ${field('payslipShowEmployerContributions', 'إظهار حصة المنشأة في الكشف', 'checkbox', { text: 'مفعّل' })}
-                        </div>
+                        ${A.renderPayrollSettingsHtml(ps, { prefix: 'ps_', columns: 2 })}
                         <button type="submit" class="btn btn-primary mt">${A.icon('check')} حفظ إعدادات الرواتب</button>
                     </form>`;
                 document.getElementById('paySettingsForm').onsubmit = async e => {
                     e.preventDefault();
-                    const get = id => document.getElementById(id);
-                    const num = id => A.num(get('ps_' + id).value);
-                    const val = id => get('ps_' + id).value;
-                    const chk = id => get('ps_' + id).checked;
-                    let brackets = [];
-                    try { brackets = val('taxBrackets') ? JSON.parse(val('taxBrackets')) : []; }
-                    catch (_) { return A.toast('صيغة شرائح الضريبة غير صحيحة (يجب أن تكون JSON)', 'error'); }
-                    const payrollSettings = {
-                        payslipMode: val('payslipMode'), autoGenerateDay: num('autoGenerateDay'),
-                        workMinutesPerDay: num('workMinutesPerDay'), dailyWageBasis: val('dailyWageBasis'),
-                        lateDeductionMode: val('lateDeductionMode'), lateDeductionMultiplier: num('lateDeductionMultiplier'),
-                        lateDeductionMinimumMinutes: num('lateDeductionMinimumMinutes'), earlyDeductionEnabled: chk('earlyDeductionEnabled'),
-                        halfDayDeductionFactor: num('halfDayDeductionFactor'), unpaidLeaveDeduction: chk('unpaidLeaveDeduction'),
-                        absenceDeductionDays: num('absenceDeductionDays'), skipLateDeductionForConvertedLeave: chk('skipLateDeductionForConvertedLeave'),
-                        missingPunchDeductionEnabled: chk('missingPunchDeductionEnabled'), missingPunchDeductionFactor: num('missingPunchDeductionFactor'),
-                        periodPunchWeightEntry: num('periodPunchWeightEntry'), periodPunchWeightExit: num('periodPunchWeightExit'),
-                        periodConfirmWeight: num('periodConfirmWeight'),
-                        overtimeEnabled: chk('overtimeEnabled'), overtimeCountEarlyArrival: chk('overtimeCountEarlyArrival'),
-                        overtimeCountLateDeparture: chk('overtimeCountLateDeparture'), overtimeMultiplier: num('overtimeMultiplier'),
-                        overtimeHolidayMultiplier: num('overtimeHolidayMultiplier'), overtimeMinMinutes: num('overtimeMinMinutes'),
-                        overtimeRequiresApproval: chk('overtimeRequiresApproval'),
-                        gosiEnabled: chk('gosiEnabled'), gosiBaseIncludesAllowances: chk('gosiBaseIncludesAllowances'),
-                        taxEnabled: chk('taxEnabled'), taxMode: val('taxMode'), taxBrackets: brackets,
-                        maxDeductionPercentOfGross: num('maxDeductionPercentOfGross'), advanceMaxPercentOfSalary: num('advanceMaxPercentOfSalary'),
-                        loanRespectRemaining: chk('loanRespectRemaining'), eosEnabled: chk('eosEnabled'),
-                        eosFirstFiveYearsDays: num('eosFirstFiveYearsDays'), eosAfterFiveYearsDays: num('eosAfterFiveYearsDays'),
-                        journalEntriesEnabled: chk('journalEntriesEnabled'), payslipShowEmployerContributions: chk('payslipShowEmployerContributions')
-                    };
+                    let payrollSettings;
                     try {
-                        await A.put('/payroll/settings', { payrollSettings });
-                        A.toast('تم حفظ إعدادات الرواتب');
+                        payrollSettings = A.readPayrollSettingsValues(document.getElementById('paySettingsForm'), A.payrollSettingsSpec(), { prefix: 'ps_' });
+                    } catch (err) { A.toast(err.message, 'error'); return; }
+                    try {
+                        const saved = await A.put('/payroll/settings', { payrollSettings });
+                        A.toast(saved.recalculated ? `تم حفظ الإعدادات وتحديث ${A.numFmt(saved.recalculated)} كشفًا` : 'تم حفظ إعدادات الرواتب');
                         await A.refresh({ rerender: false });
                     } catch (err) { A.toast(err.message, 'error'); }
                 };
@@ -616,16 +595,41 @@
     // المستحقات والخصومات
     // ═══════════════════════════════════════════════════════════
     A.registerModule('compensation', {
-        render: async view => {
+        render: async (view, options = {}) => {
+            // [تعديل 2026-12-27] صلاحية مستقلة لكل واجهة داخل المديول: تبويبات compensation
+            // بنطاق compensation.<tab>، ونوافذ الملاحظات/المخالفات/المتغيرات/التعميمات بمديولاتها.
+            // من يملك صلاحية المديول العامة بلا صلاحيات تبويبات يرى كل التبويبات كما كان.
+            const compTabs = [
+                { id: 'allowances', label: 'أنواع البدلات', scope: 'allowances' },
+                { id: 'deductions', label: 'أنواع الخصومات', scope: 'deductions' },
+                { id: 'assignments', label: 'بدلات وخصومات الموظفين', scope: 'assignments' },
+                { id: 'incentives', label: 'الحوافز والمكافآت', scope: 'incentives' },
+                { id: 'advances', label: 'السلف', scope: 'advances' },
+                { id: 'loans', label: 'القروض', scope: 'loans' },
+                { id: 'insurance', label: 'التأمينات', scope: 'insurance' },
+                { id: 'violations', label: 'المخالفات', perm: ['violations', 'view'] },
+                { id: 'variables', label: 'المتغيرات المالية', perm: ['variables', 'view'] },
+                { id: 'circulars', label: 'التعميمات', perm: ['circulars', 'view'] },
+                { id: 'notes', label: 'الملاحظات', perm: ['notes', 'view'] }
+            ].filter(t => t.perm ? A.can(t.perm[0], t.perm[1]) : A.can('compensation', 'view', t.scope));
+            if (!compTabs.length) {
+                view.innerHTML = `<div class="card"><div class="alert warning">${A.icon('shield')}<div>لا تملك صلاحية عرض أي واجهة في المستحقات والخصومات</div></div></div>`;
+                return;
+            }
+            const wanted = options.route && options.route.path === 'notes'
+                ? 'notes'
+                : ((options.query && options.query.get && options.query.get('tab')) || '');
+            const initialTab = (compTabs.find(t => t.id === wanted) || compTabs[0]).id;
             view.innerHTML = `<div class="card">
-                ${tabsBar([{ id: 'allowances', label: 'أنواع البدلات' }, { id: 'deductions', label: 'أنواع الخصومات' }, { id: 'assignments', label: 'بدلات وخصومات الموظفين' }, { id: 'incentives', label: 'الحوافز' }, { id: 'advances', label: 'السلف' }, { id: 'loans', label: 'القروض' }, { id: 'insurance', label: 'التأمينات' }], 'allowances')}
+                ${tabsBar(compTabs, initialTab)}
                 <div class="tab-pane" id="compPane"></div>
             </div>`;
             const pane = document.getElementById('compPane');
 
             const typeTab = async (collection, kind) => {
                 const types = A.state.data[collection] || [];
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">${kind === 'allowance' ? 'بدلات ثابتة أو نسبة من الراتب الأساسي' : 'خصومات ثابتة أو نسبة تُخصم شهريًا'}</span><span class="grow"></span>${A.can('compensation', 'add') ? `<button class="btn btn-primary" id="typeAdd">${A.icon('plus')} ${kind === 'allowance' ? 'نوع بدل' : 'نوع خصم'}</button>` : ''}</div>`
+                const typeScope = kind === 'allowance' ? 'allowances' : 'deductions';
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">${kind === 'allowance' ? 'بدلات ثابتة أو نسبة من الراتب الأساسي' : 'خصومات ثابتة أو نسبة تُخصم شهريًا'}</span><span class="grow"></span>${A.can('compensation', 'add', typeScope) ? `<button class="btn btn-primary" id="typeAdd">${A.icon('plus')} ${kind === 'allowance' ? 'نوع بدل' : 'نوع خصم'}</button>` : ''}</div>`
                     + A.table({
                         columns: [
                             { key: 'name', label: 'الاسم' },
@@ -636,8 +640,8 @@
                         ],
                         rows: types,
                         actions: t => [
-                            ...(A.can('compensation', 'edit') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }] : []),
-                            ...(A.can('compensation', 'delete') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
+                            ...(A.can('compensation', 'edit', typeScope) ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }] : []),
+                            ...(A.can('compensation', 'delete', typeScope) ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
                         empty: kind === 'allowance' ? 'لا توجد أنواع بدلات' : 'لا توجد أنواع خصومات'
                     });
@@ -670,12 +674,21 @@
             });
 
             const renderAssignments = async () => {
-                const rows = [
-                    ...(A.state.data.employeeAllowances || []).map(x => ({ ...x, kind: 'بدل', typeName: (A.state.data.allowanceTypes.find(t => t.id === x.allowanceTypeId) || {}).name })),
-                    ...(A.state.data.employeeDeductions || []).map(x => ({ ...x, kind: 'خصم', typeName: (A.state.data.deductionTypes.find(t => t.id === x.deductionTypeId) || {}).name }))
-                ];
+                // [تعطيل 2026-12-26] كانت الصفوف تُبنى من بيانات محلية لا تحتوي على employeeAllowances
+                // وemployeeDeductions، فلم يجد زرّا التعديل والحذف السجل في rows ولم يعملا.
+                // const rows = [
+                //     ...(A.state.data.employeeAllowances || []).map(x => ({ ...x, kind: 'بدل', typeName: (A.state.data.allowanceTypes.find(t => t.id === x.allowanceTypeId) || {}).name })),
+                //     ...(A.state.data.employeeDeductions || []).map(x => ({ ...x, kind: 'خصم', typeName: (A.state.data.deductionTypes.find(t => t.id === x.deductionTypeId) || {}).name }))
+                // ];
                 const typesRes = await Promise.all([A.get('/collections/employeeAllowances'), A.get('/collections/employeeDeductions')]);
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">تُطبق البدلات والخصومات تلقائيًا في مسير الرواتب حسب تاريخ السريان</span><span class="grow"></span>${A.can('compensation', 'add') ? `<button class="btn btn-primary" id="assignAdd">${A.icon('plus')} إسناد بدل/خصم</button>` : ''}</div>`
+                // [إضافة 2026-12-26] بناء الصفوف من نفس البيانات المعروضة في الجدول حتى يعمل التعديل والحذف
+                const allowanceRows = (typesRes[0].data || []).map(x => ({ ...x, kind: 'بدل', typeName: (A.state.data.allowanceTypes.find(t => t.id === x.allowanceTypeId) || {}).name }));
+                const deductionRows = (typesRes[1].data || []).map(x => ({ ...x, kind: 'خصم', typeName: (A.state.data.deductionTypes.find(t => t.id === x.deductionTypeId) || {}).name }));
+                const rows = [...allowanceRows, ...deductionRows];
+                // تحديث النسخة المحلية حتى تظهر أعداد الموظفين الصحيحة في تبويبي أنواع البدلات والخصومات
+                A.state.data.employeeAllowances = typesRes[0].data || [];
+                A.state.data.employeeDeductions = typesRes[1].data || [];
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">تُطبق البدلات والخصومات تلقائيًا في مسير الرواتب حسب تاريخ السريان</span><span class="grow"></span>${A.can('compensation', 'add', 'assignments') ? `<button class="btn btn-primary" id="assignAdd">${A.icon('plus')} إسناد بدل/خصم</button>` : ''}</div>`
                     + A.table({
                         columns: [
                             { key: 'kind', label: 'النوع', render: r => A.badge(r.kind === 'بدل' ? 'info' : 'danger', r.kind) },
@@ -685,10 +698,13 @@
                             { key: 'effectiveDate', label: 'تاريخ السريان', render: r => A.date(r.effectiveDate) },
                             { key: 'status', label: 'الحالة', render: r => A.badge(r.status === 'inactive' ? 'inactive' : 'active') }
                         ],
-                        rows: [...typesRes[0].data.map(x => ({ ...x, kind: 'بدل', typeName: (A.state.data.allowanceTypes.find(t => t.id === x.allowanceTypeId) || {}).name })), ...typesRes[1].data.map(x => ({ ...x, kind: 'خصم', typeName: (A.state.data.deductionTypes.find(t => t.id === x.deductionTypeId) || {}).name }))],
+                        // [تعطيل 2026-12-26] الكود الأصلي — نفس الصفوف ولكن بمصفوفة جديدة منفصلة عن rows
+                        // rows: [...typesRes[0].data.map(x => ({ ...x, kind: 'بدل', typeName: (A.state.data.allowanceTypes.find(t => t.id === x.allowanceTypeId) || {}).name })), ...typesRes[1].data.map(x => ({ ...x, kind: 'خصم', typeName: (A.state.data.deductionTypes.find(t => t.id === x.deductionTypeId) || {}).name }))],
+                        // [تعديل 2026-12-26] استخدام نفس صفوف rows المرتبطة بمناولي التعديل والحذف
+                        rows,
                         actions: r => [
-                            ...(A.can('compensation', 'edit') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }] : []),
-                            ...(A.can('compensation', 'delete') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
+                            ...(A.can('compensation', 'edit', 'assignments') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }] : []),
+                            ...(A.can('compensation', 'delete', 'assignments') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
                         empty: 'لا توجد بدلات أو خصومات مسندة'
                     });
@@ -702,47 +718,40 @@
                     del: async id => {
                         const rec = rows.find(r => r.id === id);
                         if (!rec || !(await A.confirm({ title: 'حذف', message: 'هل تريد حذف هذا الإسناد؟', danger: true, confirmLabel: 'حذف' }))) return;
-                        try { await A.del(`/collections/${rec.kind === 'بدل' ? 'employeeAllowances' : 'employeeDeductions'}/${id}`); A.toast('تم الحذف'); renderAssignments(); } catch (err) { A.toast(err.message, 'error'); }
+                        try {
+                            await A.del(`/collections/${rec.kind === 'بدل' ? 'employeeAllowances' : 'employeeDeductions'}/${id}`);
+                            A.toast('تم الحذف');
+                            // [إضافة 2026-12-26] تحديث الحالة دون إعادة رسم الصفحة حتى يبقى تبويب إسنادات الموظفين مفتوحًا
+                            await A.refresh({ rerender: false });
+                            renderAssignments();
+                        } catch (err) { A.toast(err.message, 'error'); }
                     }
                 });
             };
 
-            const assignmentForm = (record, onDone) => A.formModal({
+            // [تعديل 2026-12-28] استخدام النموذج المشترك نفسه المستخدم في واجهة الموظف
+            // لضمان تطابق الحقول والتحقق والكتابة في مجموعتي employeeAllowances / employeeDeductions.
+            const assignmentForm = (record, onDone) => A.assignmentModal({
+                record,
                 title: record ? 'تعديل إسناد' : 'إسناد بدل أو خصم',
-                fields: [
-                    { key: 'kind', label: 'النوع', type: 'select', options: [{ value: 'allowance', label: 'بدل' }, { value: 'deduction', label: 'خصم' }], default: 'allowance' },
-                    { key: 'employeeId', label: 'الموظف', type: 'select', options: A.options.employees(), required: true },
-                    { key: 'allowanceTypeId', label: 'نوع البدل', type: 'select', options: A.options.allowances(), placeholder: '—' },
-                    { key: 'deductionTypeId', label: 'نوع الخصم', type: 'select', options: A.options.deductions(), placeholder: '—' },
-                    { key: 'amount', label: 'المبلغ (فارغ = قيمة النوع)', type: 'number', step: '0.01' },
-                    { key: 'effectiveDate', label: 'تاريخ السريان', type: 'date', default: A.today() },
-                    { key: 'endDate', label: 'تاريخ الانتهاء', type: 'date' },
-                    { key: 'status', label: 'الحالة', type: 'select', options: [{ value: 'active', label: 'نشط' }, { value: 'inactive', label: 'موقوف' }] },
-                    { key: 'notes', label: 'ملاحظات', type: 'textarea', full: true }
-                ],
-                values: record || { kind: record ? (record.kind === 'بدل' ? 'allowance' : 'deduction') : 'allowance', effectiveDate: A.today(), status: 'active' },
-                onSubmit: async data => {
-                    const isAllowance = data.kind === 'allowance';
+                onSave: async (payload, { isAllowance }) => {
                     const collection = isAllowance ? 'employeeAllowances' : 'employeeDeductions';
-                    const payload = {
-                        employeeId: data.employeeId,
-                        [isAllowance ? 'allowanceTypeId' : 'deductionTypeId']: isAllowance ? data.allowanceTypeId : data.deductionTypeId,
-                        amount: data.amount === '' ? '' : A.num(data.amount),
-                        effectiveDate: data.effectiveDate, endDate: data.endDate, status: data.status, notes: data.notes
-                    };
                     if (record) {
-                        const oldCollection = record.kind === 'بدل' ? 'employeeAllowances' : 'employeeDeductions';
+                        const oldCollection = (record.kind === 'بدل' || record.kind === 'allowance') ? 'employeeAllowances' : 'employeeDeductions';
                         if (oldCollection !== collection) { await A.del(`/collections/${oldCollection}/${record.id}`); await A.post(`/collections/${collection}`, payload); }
                         else await A.put(`/collections/${collection}/${record.id}`, payload);
                     } else await A.post(`/collections/${collection}`, payload);
-                    A.closeModal(); A.toast('تم الحفظ'); await A.refresh(); if (onDone) onDone();
+                    A.closeModal(); A.toast('تم الحفظ');
+                    // [تعديل 2026-12-26] تحديث البيانات دون إعادة رسم الصفحة ثم إعادة عرض التبويب الحالي
+                    await A.refresh({ rerender: false });
+                    if (onDone) onDone();
                 }
             });
 
             const renderIncentives = async () => {
                 const result = await A.get('/collections/incentives');
                 const rows = (result.data || []).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">تُضاف الحوافز المعتمدة تلقائيًا إلى كشف الراتب في شهرها</span><span class="grow"></span>${A.can('compensation', 'add') ? `<button class="btn btn-primary" id="incAdd">${A.icon('plus')} حافز / مكافأة</button>` : ''}</div>`
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">تُضاف الحوافز المعتمدة تلقائيًا إلى كشف الراتب في شهرها</span><span class="grow"></span>${A.can('compensation', 'add', 'incentives') ? `<button class="btn btn-primary" id="incAdd">${A.icon('plus')} حافز / مكافأة</button>` : ''}</div>`
                     + A.table({
                         columns: [
                             { key: 'employeeId', label: 'الموظف', render: r => h(A.employeeName(r.employeeId)) },
@@ -753,8 +762,8 @@
                         ],
                         rows,
                         actions: r => [
-                            ...(r.status !== 'approved' && A.can('compensation', 'edit') ? [{ title: 'اعتماد', icon: 'check', action: 'approve' }] : []),
-                            ...(A.can('compensation', 'delete') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
+                            ...(r.status !== 'approved' && A.can('compensation', 'edit', 'incentives') ? [{ title: 'اعتماد', icon: 'check', action: 'approve' }] : []),
+                            ...(A.can('compensation', 'delete', 'incentives') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
                         empty: 'لا توجد حوافز'
                     });
@@ -789,7 +798,7 @@
             const renderAdvances = async () => {
                 const result = await A.get('/collections/advances');
                 const rows = result.data || [];
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">تُخصم السلف من الراتب حسب القسط الشهري حتى انتهاء الرصيد</span><span class="grow"></span>${A.can('compensation', 'add') ? `<button class="btn btn-primary" id="advAdd">${A.icon('plus')} سلفة جديدة</button>` : ''}</div>`
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">تُخصم السلف من الراتب حسب القسط الشهري حتى انتهاء الرصيد</span><span class="grow"></span>${A.can('compensation', 'add', 'advances') ? `<button class="btn btn-primary" id="advAdd">${A.icon('plus')} سلفة جديدة</button>` : ''}</div>`
                     + A.table({
                         columns: [
                             { key: 'employeeId', label: 'الموظف', render: r => h(A.employeeName(r.employeeId)) },
@@ -801,8 +810,8 @@
                         ],
                         rows,
                         actions: r => [
-                            ...(r.status !== 'closed' && A.can('compensation', 'edit') ? [{ title: 'تسجيل سداد', icon: 'money', action: 'pay' }] : []),
-                            ...(A.can('compensation', 'delete') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
+                            ...(r.status !== 'closed' && A.can('compensation', 'edit', 'advances') ? [{ title: 'تسجيل سداد', icon: 'money', action: 'pay' }] : []),
+                            ...(A.can('compensation', 'delete', 'advances') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
                         empty: 'لا توجد سلف'
                     });
@@ -850,7 +859,7 @@
             const renderLoans = async () => {
                 const result = await A.get('/collections/loans');
                 const rows = result.data || [];
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">أقساط شهرية تُخصم من الراتب مع احترام الرصيد المتبقي</span><span class="grow"></span>${A.can('compensation', 'add') ? `<button class="btn btn-primary" id="loanAdd">${A.icon('plus')} قرض جديد</button>` : ''}</div>`
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">أقساط شهرية تُخصم من الراتب مع احترام الرصيد المتبقي</span><span class="grow"></span>${A.can('compensation', 'add', 'loans') ? `<button class="btn btn-primary" id="loanAdd">${A.icon('plus')} قرض جديد</button>` : ''}</div>`
                     + A.table({
                         columns: [
                             { key: 'employeeId', label: 'الموظف', render: r => h(A.employeeName(r.employeeId)) },
@@ -862,8 +871,8 @@
                         ],
                         rows,
                         actions: r => [
-                            ...(r.status !== 'closed' && A.can('compensation', 'edit') ? [{ title: 'تسجيل قسط', icon: 'money', action: 'pay' }] : []),
-                            ...(A.can('compensation', 'delete') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
+                            ...(r.status !== 'closed' && A.can('compensation', 'edit', 'loans') ? [{ title: 'تسجيل قسط', icon: 'money', action: 'pay' }] : []),
+                            ...(A.can('compensation', 'delete', 'loans') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
                         empty: 'لا توجد قروض'
                     });
@@ -910,7 +919,7 @@
 
             const renderInsurance = async () => {
                 const rows = (A.state.data.insuranceRecords || []).slice().sort((a, b) => (b.year - a.year) || (b.month - a.month));
-                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">احتساب التأمينات حسب النسب والسقف في الإعدادات العامة</span><span class="grow"></span>${A.can('compensation', 'add') ? `<button class="btn btn-primary" id="insCalc">${A.icon('refresh')} احتساب الشهر</button>` : ''}</div>`
+                pane.innerHTML = `<div class="toolbar" style="padding:0 0 14px;border:0"><span class="small muted">احتساب التأمينات حسب النسب والسقف في الإعدادات العامة</span><span class="grow"></span>${A.can('compensation', 'add', 'insurance') ? `<button class="btn btn-primary" id="insCalc">${A.icon('refresh')} احتساب الشهر</button>` : ''}</div>`
                     + A.table({
                         columns: [
                             { key: 'employeeId', label: 'الموظف', render: r => h(A.employeeName(r.employeeId)) },
@@ -945,16 +954,31 @@
                 };
             };
 
-            bindTabs(view, 'allowances', id => {
+            bindTabs(view, initialTab, id => {
                 if (id === 'allowances') typeTab('allowanceTypes', 'allowance');
                 else if (id === 'deductions') typeTab('deductionTypes', 'deduction');
                 else if (id === 'assignments') renderAssignments();
-                else if (id === 'incentives') renderIncentives();
+                else if (id === 'incentives') {
+                    // [تعديل 2026-12-26] تبويب الحوافز والمكافآت المطوّر وفق الوثيقة
+                    if (A.comp && A.comp.renderWindow) A.comp.renderWindow('incentives', pane);
+                    else renderIncentives();
+                }
                 else if (id === 'advances') renderAdvances();
                 else if (id === 'loans') renderLoans();
-                else renderInsurance();
+                else if (id === 'insurance') renderInsurance();
+                else if (id === 'violations' || id === 'variables' || id === 'circulars') {
+                    // [إضافة 2026-12-26] نوافذ المخالفات والمتغيرات المالية والتعميمات داخل نفس المديول
+                    if (A.comp && A.comp.renderWindow) A.comp.renderWindow(id, pane);
+                    else pane.innerHTML = `<div class="alert warning">${A.icon('alert')}<div>هذه النافذة غير متاحة حاليًا</div></div>`;
+                }
+                else if (id === 'notes') {
+                    // [إضافة 2026-12-26] نافذة الملاحظات كتبويب داخل المستحقات والخصومات
+                    if (A.notes && A.notes.renderTab) A.notes.renderTab(pane);
+                    else pane.innerHTML = `<div class="alert warning">${A.icon('alert')}<div>نافذة الملاحظات غير متاحة حاليًا</div></div>`;
+                }
             });
-            typeTab('allowanceTypes', 'allowance');
+            // [تعديل 2026-12-27] النقر على التبويب الأول يشغّل نفس مسار بقية التبويبات دون تكرار
+            view.querySelector(`[data-tab="${initialTab}"]`).click();
         }
     });
 
@@ -1398,7 +1422,7 @@
                             <button type="button" class="btn btn-sm" id="permApplyRole">${A.icon('refresh')} تطبيق صلاحيات الدور</button>
                             <span class="small muted" id="permCount"></span>
                         </div>
-                        <div class="perm-hint small muted">فعّل مربعًا أو أكثر لكل مديول أو تبويب. صلاحيات تبويبات إدارة الحسابات والمستخدمين والإعدادات تتجاوز صلاحية المديول العامة. «الاطلاع على التفاصيل» تسمح بفتح تقرير السند التفصيلي وطباعته. إذا لم تحدد أي صلاحية لتبويبات مديول ما تُطبق صلاحية المديول العامة.</div>
+                        <div class="perm-hint small muted">فعّل مربعًا أو أكثر لكل مديول أو تبويب. صلاحيات تبويبات إدارة الحسابات والمستخدمين والإعدادات والمستحقات والخصومات تتجاوز صلاحية المديول العامة. «الاطلاع على التفاصيل» تسمح بفتح تقرير السند التفصيلي وطباعته. إذا لم تحدد أي صلاحية لتبويبات مديول ما تُطبق صلاحية المديول العامة.</div>
                         ${moduleKeys.map(m => permRowHtml(m, modules[m], false, false)
                             + (PERM_MODULE_TABS[m] || []).map(t => permRowHtml(m + '.' + t.id, t.label, m === 'accounts' && t.id === 'vouchers', true)).join('')).join('')}
                     </div>`;
@@ -1805,8 +1829,11 @@
                         taxRate: A.num(val('s_taxRate')), taxExemptLimit: A.num(val('s_taxExemptLimit')),
                         payslipFooterNote: val('s_payslipFooterNote')
                     };
-                    try { await A.put('/settings', { settings }); A.toast('تم حفظ الإعدادات العامة'); await A.refresh({ rerender: false }); }
-                    catch (err) { A.toast(err.message, 'error'); }
+                    try {
+                        const saved = await A.put('/settings', { settings });
+                        A.toast(saved.recalculated ? `تم حفظ الإعدادات وتحديث ${A.numFmt(saved.recalculated)} كشفًا` : 'تم حفظ الإعدادات العامة');
+                        await A.refresh({ rerender: false });
+                    } catch (err) { A.toast(err.message, 'error'); }
                 };
             };
 
@@ -2210,13 +2237,19 @@
                 view.innerHTML = `<div class="alert warning">${A.icon('alert')}<div>لم يتم ربط حسابك بملف موظف. تواصل مع مدير الموارد البشرية لربط الحساب من شاشة المستخدمين.</div></div>`;
                 return;
             }
-            const [data, overviewRes, punchRes, worksRes] = await Promise.all([
+            // [تعديل 2026-12-26] جلب الملاحظات الموجهة للموظف ضمن الخدمة الذاتية
+            // [تعديل 2026-12-26] إضافة التعميمات الموجهة للموظف إلى الخدمة الذاتية
+            const [data, overviewRes, punchRes, worksRes, notesRes, circRes] = await Promise.all([
                 A.get(`/employees/${employee.id}/profile`),
                 A.get('/self/overview').catch(() => ({ data: {} })),
                 A.get('/self/attendance/context').catch(() => ({ data: {} })),
-                A.get('/daily-works').catch(() => ({ data: [] }))
+                A.get('/daily-works').catch(() => ({ data: [] })),
+                A.get('/notes/my').catch(() => ({ data: [] })),
+                A.get('/control/my/circulars').catch(() => ({ data: [] }))
             ]);
             const myWorks = worksRes.data || [];
+            const myNotes = notesRes.data || [];
+            const myCirculars = circRes.data || [];
             const overview = overviewRes.data || {};
             const punchCtx = punchRes.data || {};
             const geo = punchCtx.geo || {};
@@ -2242,7 +2275,7 @@
             view.innerHTML = `
                 <div class="card">
                     <div class="profile-hero">
-                        <div class="profile-avatar">${h(A.initials(employee.name))}</div>
+                        <div class="profile-avatar${String(employee.photo || '').trim() ? ' has-photo' : ''}">${String(employee.photo || '').trim() ? `<img src="${h(employee.photo)}" alt="${h(employee.name)}">` : h(A.initials(employee.name))}</div>
                         <div style="flex:1">
                             <h2>${h(employee.name)}</h2>
                             <div class="profile-meta">
@@ -2323,6 +2356,38 @@
                             { key: 'reviewNote', label: 'ملاحظة المراجعة', render: r => h(r.reviewNote || '—') }
                         ],
                         rows: myRequests, empty: 'لا توجد طلبات مقدّمة'
+                    })}
+                </div>
+                <!-- [إضافة 2026-12-26] بطاقة الملاحظات الموجهة للموظف -->
+                <div class="card mt">
+                    <div class="card-head"><h3>ملاحظاتي</h3><span class="spacer"></span><span class="small muted">${myNotes.length} ملاحظة موجهة إليك</span></div>
+                    ${A.table({
+                        columns: [
+                            { key: 'noteNumber', label: 'رقم الملاحظة', render: n => `<strong>${h(n.noteNumber || '')}</strong>` },
+                            { key: 'noteDate', label: 'التاريخ', render: n => `${A.date(n.noteDate)} ${h(n.noteTime || '')}` },
+                            { key: 'typeName', label: 'النوع', render: n => `${h(n.typeName || '')} ${n.polarityLabel ? `<span class="badge ${({ positive: 'success', negative: 'danger', financial: 'warning', neutral: 'info' })[n.typePolarity] || ''}">${h(n.polarityLabel)}</span>` : ''}` },
+                            { key: 'details', label: 'التفاصيل', render: n => h(String(n.details || '').slice(0, 70)) + (String(n.details || '').length > 70 ? '…' : '') },
+                            { key: 'directedAt', label: 'تاريخ التوجيه', render: n => n.directedAt ? A.dateTime(n.directedAt) : '—' }
+                        ],
+                        rows: myNotes,
+                        actions: n => [{ title: 'عرض الملاحظة', icon: 'eye', action: 'viewMyNote' }],
+                        empty: 'لا توجد ملاحظات موجهة إليك'
+                    })}
+                </div>
+                <!-- [إضافة 2026-12-26] بطاقة التعميمات الموجهة للموظف مع زر قرأت وفهمت -->
+                <div class="card mt">
+                    <div class="card-head"><h3>التعميمات الموجهة إليّ</h3><span class="spacer"></span><span class="small muted">${myCirculars.length} تعميم</span></div>
+                    ${A.table({
+                        columns: [
+                            { key: 'number', label: 'رقم التعميم', render: c => `<strong>${h(c.number || '')}</strong>` },
+                            { key: 'title', label: 'العنوان' },
+                            { key: 'typeName', label: 'النوع', render: c => h(c.typeName || '') },
+                            { key: 'issueDate', label: 'تاريخ الإصدار', render: c => A.date(c.issueDate) },
+                            { key: 'acked', label: 'الإقرار', render: c => c.acked ? `<span class="badge success">قرأت وفهمت${c.ackMethod === 'signed' ? ' ووقّعت' : ''}</span>` : `<span class="badge warning">لم يُقرأ</span>` }
+                        ],
+                        rows: myCirculars,
+                        actions: c => [{ title: c.acked ? 'عرض التعميم' : 'قراءة وتسجيل قرأت وفهمت', icon: 'eye', action: 'viewMyCirc' }],
+                        empty: 'لا توجد تعميمات موجهة إليك'
                     })}
                 </div>
                 <div class="grid grid-2 mt">
@@ -2507,8 +2572,58 @@
                     const work = myWorks.find(w => w.id === id);
                     if (!work || !A.dailyWorkModal) return A.toast('تعذر فتح العمل اليومي', 'error');
                     A.dailyWorkModal(work, () => A.route());
+                },
+                // [إضافة 2026-12-26] عرض الملاحظة الموجهة للموظف للاطلاع فقط
+                viewMyNote: id => {
+                    const note = myNotes.find(n => n.id === id);
+                    if (note && A.notes) A.notes.openShared(note);
+                    else A.toast('الملاحظة غير متاحة', 'error');
+                },
+                // [إضافة 2026-12-26] قراءة التعميم وتسجيل «قرأت وفهمت»
+                viewMyCirc: id => {
+                    const circ = myCirculars.find(c => c.id === id);
+                    if (!circ) return A.toast('التعميم غير متاح', 'error');
+                    const modal = A.rawModal({
+                        title: `التعميم ${circ.number || ''} — ${circ.title || ''}`,
+                        size: 'lg',
+                        body: `<div class="note-detail">
+                            <div class="note-info-grid">
+                                <div><span>رقم التعميم</span><strong>${h(circ.number || '')}</strong></div>
+                                <div><span>النوع</span><strong>${h(circ.typeName || '')}</strong></div>
+                                <div><span>تاريخ الإصدار</span><strong>${A.date(circ.issueDate)}</strong></div>
+                                <div><span>أصدره</span><strong>${h(circ.issuedByName || '—')}</strong></div>
+                                <div><span>جهة التوجيه</span><strong>${h(circ.audienceLabel || '')}</strong></div>
+                                <div><span>الحالة</span><strong>${h(circ.statusLabel || '')}</strong></div>
+                            </div>
+                            <div class="note-section"><h4>نص التعميم</h4><div class="note-details-text">${h(circ.body || '').replace(/\n/g, '<br>')}</div></div>
+                        </div>`,
+                        footer: `${circ.acked ? `<span class="badge success">تم تسجيل قراءتك وفهمك${circ.ackMethod === 'signed' ? ' وتوقيعك' : ''}</span>` : `<button class="btn btn-primary" id="circAck">${A.icon('check')} قرأت وفهمت</button>`}<span class="grow"></span><button class="btn" data-close>إغلاق</button>`,
+                        onOpen: (root, close) => {
+                            const btn = root.querySelector('#circAck');
+                            if (btn) btn.onclick = async () => {
+                                btn.disabled = true;
+                                try {
+                                    const res = await A.post(`/control/my/circulars/${encodeURIComponent(circ.id)}/ack`, { method: 'read' });
+                                    close();
+                                    A.toast((res && res.message) || 'تم تسجيل قراءتك وفهمك');
+                                    A.route();
+                                } catch (err) { btn.disabled = false; A.toast((err && err.message) || 'تعذر تسجيل الإقرار', 'error'); }
+                            };
+                        }
+                    });
+                    return modal;
                 }
             });
+            // [إضافة 2026-12-26] فتح رابط آمن لملاحظة موجهة: #/self?note=<token>
+            const sharedToken = (A.query && A.query.get) ? A.query.get('note') : '';
+            if (sharedToken) {
+                try {
+                    const sharedRes = await A.get('/notes/shared/' + encodeURIComponent(sharedToken));
+                    if (sharedRes && sharedRes.data && A.notes) A.notes.openShared(sharedRes.data);
+                } catch (err) {
+                    A.toast((err && err.message) || 'رابط الملاحظة غير صالح', 'error');
+                }
+            }
         }
     });
 })();

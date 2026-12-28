@@ -23,6 +23,11 @@ COLLECTIONS = [
 	"selfCredentials",
 	"accounts", "vouchers", "currencies", "parties",
 	"archiveItems", "archiveCategories",
+	# [إضافة 2026-12-26] مجموعات نافذة الملاحظات (توثيق وقائع الموظفين بالأدلة)
+	"notes", "noteTypes", "noteLog", "noteMessages", "noteAlerts",
+	# [إضافة 2026-12-26] مجموعات المخالفات والمتغيرات المالية والتعميمات وأنواع الحوافز
+	"violations", "violationDegrees", "financialVariables", "variableTypes",
+	"circulars", "circularTypes", "incentiveTypes", "controlLog", "controlMessages",
 ]
 
 MODULES = {
@@ -42,6 +47,12 @@ MODULES = {
 	"self": "الخدمة الذاتية",
 	"accounts": "إدارة الحسابات",
 	"archive": "الأرشيف الإلكتروني",
+	# [إضافة 2026-12-26] نافذة الملاحظات — لا تُمنح ضمنيًا لأي دور، تُمنح من مصفوفة صلاحيات المستخدمين
+	"notes": "الملاحظات",
+	# [إضافة 2026-12-26] تبويبات المخالفات والمتغيرات المالية والتعميمات — لا تُمنح ضمنيًا لأي دور
+	"violations": "المخالفات",
+	"variables": "المتغيرات المالية",
+	"circulars": "التعميمات",
 }
 
 ROLE_PRESETS = {
@@ -157,6 +168,95 @@ DEFAULT_DOCUMENT_TYPES = [
 	{"id": "dt_certificate", "name": "الشهادة العلمية", "hasExpiry": False, "required": False},
 	{"id": "dt_medical", "name": "التأمين الطبي", "hasExpiry": True, "required": False},
 	{"id": "dt_bank", "name": "شهادة الآيبان البنكي", "hasExpiry": False, "required": False},
+]
+
+
+# [إضافة 2026-12-26] إعدادات نافذة الملاحظات الافتراضية (قابلة للتعديل من شاشة الأنواع والإعدادات)
+DEFAULT_NOTE_SETTINGS = {
+	"repetitionThreshold": 3,        # عدد التكرارات التي تصدر عندها التنبيهات
+	"repetitionWindowDays": 0,       # 0 = كل الفترات، أو نافذة بالأيام من آخر ملاحظة
+	"qualityErrorThreshold": 3,      # حد أخطاء الإدخال لتنبيه جودة الإدخال
+	"qualityErrorRate": 30,          # نسبة الأخطاء من إجمالي الإدخالات (%) لتنبيه جودة الإدخال
+	"smsSenderName": "TShahathiEx", # اسم المرسل المعتمد لرسائل الملاحظات
+	"gatewayConnected": False,       # بوابة SMS/واتس قيد التطوير — لا تُرسل رسائل الآن
+}
+
+# [إضافة 2026-12-26] الأنواع الجاهزة الـ26 + «ملاحظة أخرى جديدة» (27 نوعًا)
+# requiresEvidence: الدليل إلزامي في هذه الأنواع، وقابل للتعديل من الإعدادات
+# requiresAmount: يُظهر حقل المبلغ ويطلبه (للمالية العجز/الزيادة/الفروقات)
+DEFAULT_NOTE_TYPES = [
+	{"id": "nt_01", "name": "ملاحظة إيجابية", "description": "شغل ممتاز، أمانة، مساعدة عميل", "polarity": "positive", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 1, "default": True},
+	{"id": "nt_02", "name": "ملاحظة سلبية سلوكية", "description": "رفع صوت، مشكلة مع عميل أو موظف", "polarity": "negative", "requiresEvidence": True, "requiresAmount": False, "active": True, "order": 2, "default": True},
+	{"id": "nt_03", "name": "ملاحظة تأخير دوام", "description": "وصول الموظف متأخراً", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 3, "default": True},
+	{"id": "nt_04", "name": "ملاحظة تأخير عمليات بيع وشراء", "description": "تأخر تنفيذ العملية أو تسعيرها", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 4, "default": True},
+	{"id": "nt_05", "name": "ملاحظة غياب", "description": "غياب بدون إذن أو عذر", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 5, "default": True},
+	{"id": "nt_06", "name": "ملاحظة أداء", "description": "ضعف العمل أو البطء أو الأخطاء المتكررة", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 6, "default": True},
+	{"id": "nt_07", "name": "ملاحظة عدم الالتزام بتوجيهات الإدارة", "description": "عدم تنفيذ توجيهات الإدارة", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 7, "default": True},
+	{"id": "nt_08", "name": "ملاحظة إهمال", "description": "ترك الصندوق مفتوحاً أو نسيان الأوراق وغيرها", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 8, "default": True},
+	{"id": "nt_09", "name": "ملاحظة تسريب معلومات", "description": "كشف أرصدة أو أسعار أو معلومات عميل", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 9, "default": True},
+	{"id": "nt_10", "name": "ملاحظة تزوير أو تلاعب بالقيود", "description": "تغيير قيد أو توقيع أو رقم", "polarity": "negative", "requiresEvidence": True, "requiresAmount": False, "active": True, "order": 10, "default": True},
+	{"id": "nt_11", "name": "ملاحظة سرقة أو اختلاس", "description": "أخذ أموال من الصندوق أو العميل", "polarity": "negative", "requiresEvidence": True, "requiresAmount": False, "active": True, "order": 11, "default": True},
+	{"id": "nt_12", "name": "ملاحظة قبول هدايا أو أموال من العملاء", "description": "قبول هدية أو مبلغ من عميل", "polarity": "negative", "requiresEvidence": True, "requiresAmount": False, "active": True, "order": 12, "default": True},
+	{"id": "nt_13", "name": "ملاحظة استلام وتسليم", "description": "خطأ أو تأخير في استلام وتسليم الصندوق", "polarity": "negative", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 13, "default": True},
+	{"id": "nt_14", "name": "ملاحظة تدريب", "description": "يحتاج تدريباً أو أنهى تدريباً", "polarity": "neutral", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 14, "default": True},
+	{"id": "nt_15", "name": "ملاحظة مالية عجز", "description": "الصندوق ناقص مع تسجيل المبلغ", "polarity": "financial", "requiresEvidence": True, "requiresAmount": True, "active": True, "order": 15, "default": True},
+	{"id": "nt_16", "name": "ملاحظة مالية زيادة", "description": "الصندوق زائد مع تسجيل المبلغ", "polarity": "financial", "requiresEvidence": True, "requiresAmount": True, "active": True, "order": 16, "default": True},
+	{"id": "nt_17", "name": "ملاحظة مالية مطابقة", "description": "الجرد مطابق ولا يوجد فرق", "polarity": "financial", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 17, "default": True},
+	{"id": "nt_18", "name": "ملاحظة مالية لم يجرد ووقع", "description": "وقّع على الجرد دون أن يجرد فعلياً", "polarity": "financial", "requiresEvidence": True, "requiresAmount": False, "active": True, "order": 18, "default": True},
+	{"id": "nt_19", "name": "ملاحظة مالية جرد ووقع", "description": "جرد بنفسه ووقّع", "polarity": "financial", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 19, "default": True},
+	{"id": "nt_20", "name": "ملاحظة مالية عدم إظهار فروقات الحوالات", "description": "وجود فرق حوالة ولم يُظهره", "polarity": "financial", "requiresEvidence": True, "requiresAmount": True, "active": True, "order": 20, "default": True},
+	{"id": "nt_21", "name": "ملاحظة خطأ في الإيداع أو الصرف للعميل", "description": "إيداع أو صرف مبلغ للعميل بالخطأ", "polarity": "financial", "requiresEvidence": True, "requiresAmount": True, "active": True, "order": 21, "default": True},
+	{"id": "nt_22", "name": "ملاحظة خطأ في إرجاع الأموال", "description": "إرجاع مبلغ زائد أو ناقص للعميل", "polarity": "financial", "requiresEvidence": True, "requiresAmount": True, "active": True, "order": 22, "default": True},
+	{"id": "nt_23", "name": "ملاحظة جرد مفاجئ", "description": "توثيق أخطاء القائم بالجرد أو عدم وجود أخطاء", "polarity": "neutral", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 23, "default": True},
+	{"id": "nt_24", "name": "ملاحظة أخذ فروقات عمليات البيع والشراء لنفسه", "description": "أخذ فرق السعر أو العملية لنفسه", "polarity": "financial", "requiresEvidence": True, "requiresAmount": True, "active": True, "order": 24, "default": True},
+	{"id": "nt_25", "name": "ملاحظة موظف", "description": "بداية عمل، ضمانة، عقد، مخالصة، إجازة أخذها كاملة أو باعها أو أخذ جزءاً وباع جزءاً", "polarity": "neutral", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 25, "default": True},
+	{"id": "nt_26", "name": "ملاحظة شكر وتقدير ومكافأة", "description": "للموظف الممتاز والأمين وصاحب العمل الجيد ومساعدة العملاء والجرد المطابق", "polarity": "positive", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 26, "default": True},
+	{"id": "nt_other", "name": "ملاحظة أخرى جديدة", "description": "لأي واقعة غير موجودة في القائمة", "polarity": "neutral", "requiresEvidence": False, "requiresAmount": False, "active": True, "order": 27, "default": True},
+]
+
+
+# [إضافة 2026-12-26] الإعدادات والأنواع الافتراضية للمخالفات والمتغيرات المالية والتعميمات والحوافز
+DEFAULT_CONTROL_SETTINGS = {
+	"smsSenderName": "TShahathiEx",
+	"gatewayConnected": False,
+}
+
+DEFAULT_VIOLATION_DEGREES = [
+	{"id": "vd_1", "name": "لفت نظر", "order": 1, "active": True, "deduction": False, "suspension": False, "warning": False},
+	{"id": "vd_2", "name": "تنبيه شفهي", "order": 2, "active": True, "deduction": False, "suspension": False, "warning": False},
+	{"id": "vd_3", "name": "تنبيه كتابي", "order": 3, "active": True, "deduction": False, "suspension": False, "warning": False},
+	{"id": "vd_4", "name": "خصم مالي", "order": 4, "active": True, "deduction": True, "suspension": False, "warning": False},
+	{"id": "vd_5", "name": "إيقاف عن العمل", "order": 5, "active": True, "deduction": False, "suspension": True, "warning": False},
+	{"id": "vd_6", "name": "تحقيق", "order": 6, "active": True, "deduction": False, "suspension": False, "warning": False},
+	{"id": "vd_7", "name": "إنذار نهائي", "order": 7, "active": True, "deduction": False, "suspension": False, "warning": True},
+	{"id": "vd_8", "name": "فصل", "order": 8, "active": True, "deduction": False, "suspension": False, "warning": False},
+]
+
+DEFAULT_VARIABLE_TYPES = [
+	{"id": "vt_violation", "name": "خصم مخالفة", "direction": "deduction", "linkKind": "violation", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 1},
+	{"id": "vt_shortage", "name": "خصم عجز", "direction": "deduction", "linkKind": "note", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 2},
+	{"id": "vt_absence", "name": "خصم غياب", "direction": "deduction", "linkKind": "note", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 3},
+	{"id": "vt_late", "name": "خصم تأخير", "direction": "deduction", "linkKind": "note", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 4},
+	{"id": "vt_reward", "name": "إضافة مكافأة", "direction": "addition", "linkKind": "either", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 5},
+	{"id": "vt_extra_work", "name": "إضافة عمل إضافي", "direction": "addition", "linkKind": "either", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 6},
+	{"id": "vt_advance", "name": "سلفة", "direction": "deduction", "linkKind": "either", "isAdvance": True, "allowDirectionFlip": False, "active": True, "order": 7},
+	{"id": "vt_refund", "name": "استرداد مبلغ", "direction": "addition", "linkKind": "either", "isAdvance": False, "allowDirectionFlip": True, "active": True, "order": 8},
+	{"id": "vt_leave_sale", "name": "بيع إجازة", "direction": "addition", "linkKind": "note", "isAdvance": False, "allowDirectionFlip": False, "active": True, "order": 9},
+]
+
+DEFAULT_CIRCULAR_TYPES = [
+	{"id": "ct_admin", "name": "إداري", "prefix": "تعميم إداري", "active": True, "order": 1},
+	{"id": "ct_financial", "name": "مالي", "prefix": "تعميم مالي", "active": True, "order": 2},
+]
+
+DEFAULT_INCENTIVE_TYPES = [
+	{"id": "it_reward", "name": "مكافأة وشكر وتقدير", "confidential": False, "active": True, "order": 1},
+	{"id": "it_transfers", "name": "حافز حوالات", "confidential": False, "active": True, "order": 2},
+	{"id": "it_trading", "name": "حافز بيع وشراء", "confidential": False, "active": True, "order": 3},
+	{"id": "it_secret", "name": "حافز خاص سري", "confidential": True, "active": True, "order": 4},
+	{"id": "it_extra", "name": "عمل إضافي", "confidential": False, "active": True, "order": 5},
+	{"id": "it_leave_sale", "name": "بيع إجازة", "confidential": False, "active": True, "order": 6},
+	{"id": "it_refund", "name": "استرداد مبلغ", "confidential": False, "active": True, "order": 7},
 ]
 
 

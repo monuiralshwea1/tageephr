@@ -28,6 +28,89 @@
         const cur = currency === false ? '' : ' ' + ((App.state.data.settings || {}).currency || 'ر.ي');
         return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + cur;
     };
+    // [إضافة 2026-12-28] تفقيط المبلغ بالكلمات العربية — يُستخدم في كشف الراتب
+    // مثال: 83740.74 → «ثلاثة وثمانون ألف وسبعمئة وأربعون ريال يمني وأربعة وسبعون فلس فقط»
+    const AMOUNT_UNITS = ['', 'واحد', 'اثنان', 'ثلاثة', 'أربعة', 'خمسة', 'ستة', 'سبعة', 'ثمانية', 'تسعة'];
+    const AMOUNT_TEENS = ['عشرة', 'أحد عشر', 'اثنا عشر', 'ثلاثة عشر', 'أربعة عشر', 'خمسة عشر', 'ستة عشر', 'سبعة عشر', 'ثمانية عشر', 'تسعة عشر'];
+    const AMOUNT_TENS = ['', '', 'عشرون', 'ثلاثون', 'أربعون', 'خمسون', 'ستون', 'سبعون', 'ثمانون', 'تسعون'];
+    const AMOUNT_HUNDREDS = ['', 'مئة', 'مئتان', 'ثلاثمئة', 'أربعمئة', 'خمسمئة', 'ستمئة', 'سبعمئة', 'ثمانمئة', 'تسعمئة'];
+    const AMOUNT_SCALES = [
+        { single: '', dual: '', plural: '', pluralAcc: '' },
+        { single: 'ألف', dual: 'ألفان', plural: 'آلاف', pluralAcc: 'ألف' },
+        { single: 'مليون', dual: 'مليونان', plural: 'ملايين', pluralAcc: 'مليون' },
+        { single: 'مليار', dual: 'ملياران', plural: 'مليارات', pluralAcc: 'مليار' }
+    ];
+    const AMOUNT_CURRENCY_NAMES = {
+        'ر.ي': 'ريال يمني', YER: 'ريال يمني', 'ريال يمني': 'ريال يمني',
+        'ر.س': 'ريال سعودي', SAR: 'ريال سعودي',
+        '$': 'دولار أمريكي', USD: 'دولار أمريكي',
+        '€': 'يورو', EUR: 'يورو', '£': 'جنيه إسترليني', GBP: 'جنيه إسترليني',
+        'ج.م': 'جنيه مصري', EGP: 'جنيه مصري',
+        'د.إ': 'درهم إماراتي', AED: 'درهم إماراتي',
+        'د.ك': 'دينار كويتي', KWD: 'دينار كويتي',
+        'د.ع': 'دينار عراقي', IQD: 'دينار عراقي',
+        'د.ب': 'دينار بحريني', BHD: 'دينار بحريني',
+        'ر.ع': 'ريال عماني', OMR: 'ريال عماني',
+        'ر.ق': 'ريال قطري', QAR: 'ريال قطري',
+        'د.أ': 'دينار أردني', JOD: 'دينار أردني',
+        'ل.س': 'ليرة سورية', SYP: 'ليرة سورية',
+        'ج.س': 'جنيه سوداني', SDG: 'جنيه سوداني',
+        '₺': 'ليرة تركية', TRY: 'ليرة تركية'
+    };
+    const AMOUNT_FRACTION_NAMES = {
+        'ريال يمني': 'فلس', 'ريال سعودي': 'هللة', 'جنيه مصري': 'قرش',
+        'دينار كويتي': 'فلس', 'دينار بحريني': 'فلس', 'دينار عراقي': 'فلس',
+        'ريال عماني': 'بيسة', 'ريال قطري': 'درهم', 'دينار أردني': 'فلس',
+        'ليرة سورية': 'قرش', 'جنيه سوداني': 'قرش', 'ليرة تركية': 'قرش'
+    };
+    const amountTrio = n => {
+        const parts = [];
+        const h = Math.floor(n / 100);
+        const r = n % 100;
+        if (h) parts.push(AMOUNT_HUNDREDS[h]);
+        if (r >= 10 && r < 20) parts.push(AMOUNT_TEENS[r - 10]);
+        else {
+            const t = Math.floor(r / 10);
+            const u = r % 10;
+            if (u) parts.push(AMOUNT_UNITS[u]);
+            if (t) parts.push(AMOUNT_TENS[t]);
+        }
+        return parts.join(' و');
+    };
+    const amountGroup = (g, scale) => {
+        if (!g) return '';
+        if (g === 1) return scale.single;
+        if (g === 2) return scale.dual;
+        if (g <= 10) return amountTrio(g) + ' ' + scale.plural;
+        return amountTrio(g) + ' ' + scale.pluralAcc;
+    };
+    const amountIntegerWords = n => {
+        if (n === 0) return 'صفر';
+        const groups = [];
+        let rest = n;
+        for (let i = 3; i >= 1; i--) {
+            const unit = Math.pow(1000, i);
+            const g = Math.floor(rest / unit);
+            rest %= unit;
+            if (g) groups.push(amountGroup(g, AMOUNT_SCALES[i]));
+        }
+        if (rest) groups.push(amountTrio(rest));
+        return groups.join(' و');
+    };
+    App.amountInWords = (value, currency) => {
+        const settings = App.state.data.settings || {};
+        const code = currency || settings.currency || 'ر.ي';
+        const currencyName = AMOUNT_CURRENCY_NAMES[code] || AMOUNT_CURRENCY_NAMES[settings.currencyCode]
+            || AMOUNT_CURRENCY_NAMES[settings.currency] || 'ريال يمني';
+        const fractionName = AMOUNT_FRACTION_NAMES[currencyName] || 'فلس';
+        const cents = Math.abs(Math.round((parseFloat(value) || 0) * 100));
+        const whole = Math.floor(cents / 100);
+        const fraction = cents % 100;
+        const parts = [];
+        if (whole || !fraction) parts.push(`${amountIntegerWords(whole)} ${currencyName}`);
+        if (fraction) parts.push(`${amountIntegerWords(fraction)} ${fractionName}`);
+        return parts.join(' و') + ' فقط';
+    };
     App.numFmt = (value, digits = 0) => (parseFloat(value) || 0).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
     App.date = value => {
         if (!value) return '';
@@ -139,7 +222,9 @@
         sparkles: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/>',
         exchange: '<path d="M7 3L3 7l4 4"/><path d="M3 7h13a5 5 0 010 10h-1"/><path d="M17 21l4-4-4-4"/><path d="M21 17H8"/>',
         receipt: '<path d="M5 3v18l2-1.5L9 21l2-1.5L13 21l2-1.5L17 21l2-1.5V3l-2 1.5L15 3l-2 1.5L11 3 9 4.5 7 3z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
-        router: '<rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 17.5h.01M10 17.5h.01"/><path d="M12 14V6"/><path d="M8 6a4 4 0 018 0"/>'
+        router: '<rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 17.5h.01M10 17.5h.01"/><path d="M12 14V6"/><path d="M8 6a4 4 0 018 0"/>',
+        // [إضافة 2026-12-26] أيقونة مستقلة لنافذة الملاحظات
+        notes: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 3v18"/><path d="M12 8h5M12 12h5M12 16h3"/>'
     };
     // [تعطيل 2026-12-23] الأيقونات كانت بلا حجم افتراضي فتظهر ضخمة حيث لا يوجد تنسيق CSS محدد
     // App.icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.sparkles}</svg>`;
@@ -318,14 +403,191 @@
         modal.querySelector('[data-cancel]').onclick = () => done(false);
     });
 
+    // ───────────── [إضافة 2026-12-28] مواصفات إعدادات الرواتب المشتركة ─────────────
+    // مصدر واحد لحقول إعدادات الرواتب: تُعرض في شاشة «إعدادات الرواتب» العامة
+    // وتُعرض بنفس الحقول في استمارة الموظف (قسم إعدادات رواتب الموظف) لوراثة إعدادات
+    // النظام ديناميكيًا مع إمكانية تخصيص أي حقل للموظف عبر payrollOverrides.
+    const PAYROLL_SETTINGS_SECTIONS = [
+        {
+            title: 'نمط الكشوف والدوام', icon: 'wallet', fields: [
+                { key: 'payslipMode', label: 'طريقة إنشاء الكشوف', type: 'select', options: [{ value: 'auto', label: 'تلقائي — لكل الموظفين' }, { value: 'manual', label: 'يدوي — اختيار الموظفين' }] },
+                { key: 'autoGenerateDay', label: 'يوم التوليد المقترح شهريًا', min: 1, max: 31, step: '1' },
+                { key: 'workMinutesPerDay', label: 'دقائق العمل اليومية', min: 1, step: '1', help: 'عدد ساعات العمل اليومية × 60 — مثال: 480 = 8 ساعات (أجر الساعة = اليومي ÷ 8)، و600 = 10 ساعات (÷ 10).' },
+                { key: 'dailyWageBasis', label: 'أساس الأجر اليومي', type: 'select', options: [{ value: 'monthly_30', label: 'الراتب ÷ 30' }, { value: 'working_days', label: 'الراتب ÷ أيام العمل الفعلية' }] }
+            ]
+        },
+        {
+            title: 'التأخير والغياب', icon: 'clock', fields: [
+                { key: 'lateDeductionMode', label: 'طريقة خصم التأخير', type: 'select', options: [{ value: 'none', label: 'بدون خصم مالي' }, { value: 'per_minute', label: 'لكل دقيقة' }, { value: 'per_hour_block', label: 'لكل ساعة أو جزء منها' }] },
+                { key: 'lateDeductionMultiplier', label: 'خصم كل دقيقة تأخير (1 = دقيقة بدقيقة، 1.5 = دقيقة ونصف، 2 = دقيقتين)', min: 0, step: '0.5' },
+                { key: 'lateDeductionMinimumMinutes', label: 'أقل دقائق تستوجب الخصم', min: 0, step: '1' },
+                { key: 'earlyDeductionEnabled', label: 'خصم الانصراف المبكر بنفس معامل التأخير', type: 'checkbox', text: 'مفعّل' },
+                { key: 'halfDayDeductionFactor', label: 'خصم نصف اليوم (0.5 = نصف يوم من الأجر، 1 = يوم كامل)', min: 0, step: '0.05' },
+                { key: 'unpaidLeaveDeduction', label: 'خصم الإجازة غير المدفوعة', type: 'checkbox', text: 'مفعّل' },
+                { key: 'absenceDeductionDays', label: 'خصم كل يوم غياب (1 = يوم بيوم، 2 = يوم بيومين، 0.5 = نصف يوم)', min: 0, step: '0.5' },
+                { key: 'missingPunchDeductionEnabled', label: 'خصم البصمات والتأكيد الناقص بأوزان الفترات', type: 'checkbox', text: 'مفعّل' },
+                { key: 'missingPunchDeductionFactor', label: 'أيام الخصم عن كل يوم بصمته أو تأكيده ناقص (1 = يوم بيوم)', min: 0, step: '0.5' },
+                { key: 'skipLateDeductionForConvertedLeave', label: 'إلغاء الخصم المالي للتأخير المحوّل لإجازة', type: 'checkbox', text: 'مفعّل' }
+            ]
+        },
+        {
+            title: 'أوزان بصمات الفترة', icon: 'fingerprint',
+            note: 'مثال: دخول 38٪ + خروج 38٪ + تأكيد 24٪ = حصة الفترة كاملة. في الدوام ذي الفترتين تكون حصة كل فترة نصف يوم (0.5)، أي 0.19 دخول + 0.19 خروج + 0.12 تأكيد. تأكيد ناقص في فترة = خصم 0.12 من اليوم (بأجر اليوم × الأيام المحددة أعلاه)، وتأخر التأكيد داخل السماح ينقص وزن التأكيد بنسبته. الفترة غير المطالبة بالتأكيد تُعاد فيها الأوزان مناصفة بين الدخول والخروج.',
+            fields: [
+                { key: 'periodPunchWeightEntry', label: 'وزن بصمة الدخول % من حصة الفترة', min: 0, max: 100, step: '1' },
+                { key: 'periodPunchWeightExit', label: 'وزن بصمة الخروج % من حصة الفترة', min: 0, max: 100, step: '1' },
+                { key: 'periodConfirmWeight', label: 'وزن بصمة التأكيد % من حصة الفترة', min: 0, max: 100, step: '1' }
+            ]
+        },
+        {
+            title: 'العمل الإضافي', icon: 'plus', fields: [
+                { key: 'overtimeEnabled', label: 'احتساب الإضافي', type: 'checkbox', text: 'مفعّل' },
+                { key: 'overtimeCountEarlyArrival', label: 'احتساب الحضور المبكر إضافيًا', type: 'checkbox', text: 'مفعّل' },
+                { key: 'overtimeCountLateDeparture', label: 'احتساب الخروج المتأخر إضافيًا', type: 'checkbox', text: 'مفعّل' },
+                { key: 'overtimeMultiplier', label: 'معامل الإضافي العادي', min: 0, step: '0.1' },
+                { key: 'overtimeHolidayMultiplier', label: 'معامل الإضافي في العطلات', min: 0, step: '0.1' },
+                { key: 'overtimeMinMinutes', label: 'أقل دقائق إضافي مستحقة', min: 0, step: '1' },
+                { key: 'overtimeRequiresApproval', label: 'يتطلب اعتماد الإضافي', type: 'checkbox', text: 'مفعّل' }
+            ]
+        },
+        {
+            title: 'التأمينات والضرائب', icon: 'shield', fields: [
+                { key: 'gosiEnabled', label: 'تطبيق التأمينات', type: 'checkbox', text: 'مفعّل' },
+                { key: 'gosiBaseIncludesAllowances', label: 'احتساب البدلات في وعاء التأمينات', type: 'checkbox', text: 'مفعّل' },
+                { key: 'taxEnabled', label: 'تطبيق الضريبة', type: 'checkbox', text: 'مفعّل' },
+                { key: 'taxMode', label: 'طريقة الضريبة', type: 'select', options: [{ value: 'flat', label: 'نسبة ثابتة' }, { value: 'brackets', label: 'شرائح تصاعدية' }] },
+                { key: 'taxBrackets', label: 'شرائح الضريبة', type: 'textarea', json: true, full: true, rows: 4, help: 'صيغة JSON: [{"upTo":5000,"rate":0},{"upTo":10000,"rate":5}] — اتركها فارغة أو [] للنسبة الثابتة' },
+                { key: 'maxDeductionPercentOfGross', label: 'سقف الاستقطاعات من الإجمالي % (0 = بدون سقف)', min: 0, max: 100, step: '1' },
+                { key: 'advanceMaxPercentOfSalary', label: 'سقف السلف من وعاء الراتب %', min: 0, max: 100, step: '1' },
+                { key: 'loanRespectRemaining', label: 'عدم تجاوز المتبقي من القرض', type: 'checkbox', text: 'مفعّل' }
+            ]
+        },
+        {
+            title: 'نهاية الخدمة والمحاسبة', icon: 'checkCircle', fields: [
+                { key: 'eosEnabled', label: 'احتساب مكافأة نهاية الخدمة', type: 'checkbox', text: 'مفعّل' },
+                { key: 'eosFirstFiveYearsDays', label: 'أيام مكافأة كل سنة (أول 5 سنوات)', min: 0, step: '1' },
+                { key: 'eosAfterFiveYearsDays', label: 'أيام مكافأة كل سنة (بعد 5 سنوات)', min: 0, step: '1' },
+                { key: 'eosBasis', label: 'وعاء احتساب المكافأة', type: 'select', options: [{ value: 'last_salary', label: 'آخر راتب (حسب طريقة الاحتساب)' }, { value: 'basic_salary', label: 'الراتب الأساسي فقط' }] },
+                { key: 'journalEntriesEnabled', label: 'توليد قيود محاسبية عند الصرف', type: 'checkbox', text: 'مفعّل' },
+                { key: 'payslipShowEmployerContributions', label: 'إظهار حصة المنشأة في الكشف', type: 'checkbox', text: 'مفعّل' }
+            ]
+        }
+    ];
+
+    App.payrollSettingsSpec = () => PAYROLL_SETTINGS_SECTIONS;
+
+    App.samePayrollValue = (first, second) => {
+        if (Array.isArray(first) || Array.isArray(second)) {
+            return JSON.stringify(Array.isArray(first) ? first : []) === JSON.stringify(Array.isArray(second) ? second : []);
+        }
+        if (typeof first === 'boolean' || typeof second === 'boolean') return !!first === !!second;
+        if (typeof first === 'number' || typeof second === 'number') {
+            return Math.abs((parseFloat(first) || 0) - (parseFloat(second) || 0)) < 1e-9;
+        }
+        return String(first === undefined || first === null ? '' : first) === String(second === undefined || second === null ? '' : second);
+    };
+
+    App.payrollSettingsFieldHtml = (field, value, options = {}) => {
+        const prefix = options.prefix || 'ps_';
+        const id = `${prefix}${field.key}`;
+        const cls = `field ${field.full ? 'full' : ''}`.trim();
+        const custom = typeof options.isCustom === 'function' ? !!options.isCustom(field.key) : false;
+        const wrapAttrs = `data-ps-wrap="${escapeHtml(field.key)}"${custom ? ' class="' + cls + ' is-custom"' : ` class="${cls}"`}`;
+        const help = field.help ? `<div class="help">${escapeHtml(field.help)}</div>` : '';
+        if (field.type === 'checkbox') {
+            return `<div ${wrapAttrs}><label>${escapeHtml(field.label)}</label><label class="switch"><input type="checkbox" id="${id}" data-ps-key="${escapeHtml(field.key)}" ${value ? 'checked' : ''}> <span>${escapeHtml(field.text || 'مفعّل')}</span></label>${help}</div>`;
+        }
+        if (field.type === 'select') {
+            const optionsHtml = (field.options || []).map(opt => `<option value="${escapeHtml(opt.value)}" ${String(value === undefined || value === null ? '' : value) === String(opt.value) ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`).join('');
+            return `<div ${wrapAttrs}><label for="${id}">${escapeHtml(field.label)}</label><select id="${id}" data-ps-key="${escapeHtml(field.key)}">${optionsHtml}</select>${help}</div>`;
+        }
+        if (field.type === 'textarea') {
+            const text = field.json ? (Array.isArray(value) ? JSON.stringify(value) : (value === undefined || value === null ? '[]' : String(value))) : (value === undefined || value === null ? '' : String(value));
+            return `<div ${wrapAttrs}><label for="${id}">${escapeHtml(field.label)}</label><textarea id="${id}" data-ps-key="${escapeHtml(field.key)}" rows="${field.rows || 4}">${escapeHtml(text)}</textarea>${help}</div>`;
+        }
+        const numValue = value === undefined || value === null ? '' : value;
+        return `<div ${wrapAttrs}><label for="${id}">${escapeHtml(field.label)}</label><input type="${field.type || 'number'}" step="${field.step || '0.01'}" id="${id}" data-ps-key="${escapeHtml(field.key)}" value="${escapeHtml(numValue)}" ${field.min !== undefined ? `min="${field.min}"` : ''} ${field.max !== undefined ? `max="${field.max}"` : ''}>${help}</div>`;
+    };
+
+    App.renderPayrollSettingsHtml = (values, options = {}) => {
+        const vals = values || {};
+        const prefix = options.prefix || 'ps_';
+        const sections = options.spec || PAYROLL_SETTINGS_SECTIONS;
+        const columns = options.columns === 3 ? 3 : 2;
+        const rows = [];
+        sections.forEach(section => {
+            rows.push(`<div class="form-section full"><h4>${section.icon ? App.icon(section.icon) : ''}${escapeHtml(section.title)}</h4></div>`);
+            if (section.note) rows.push(`<div class="full"><div class="help" style="margin:-4px 0 12px">${escapeHtml(section.note)}</div></div>`);
+            section.fields.forEach(field => {
+                rows.push(App.payrollSettingsFieldHtml(field, vals[field.key], { prefix, isCustom: options.isCustom }));
+            });
+        });
+        return `<div class="form-grid ${columns === 3 ? 'form-grid-3' : ''}">${rows.join('')}</div>`;
+    };
+
+    App.writePayrollSettingsValues = (root, values, spec, options = {}) => {
+        if (!root) return;
+        const vals = values || {};
+        const sections = spec || PAYROLL_SETTINGS_SECTIONS;
+        sections.forEach(section => section.fields.forEach(field => {
+            const el = root.querySelector(`[data-ps-key="${field.key}"]`);
+            if (!el) return;
+            const raw = vals[field.key];
+            if (field.type === 'checkbox') { el.checked = !!raw; return; }
+            if (field.json) {
+                el.value = Array.isArray(raw) ? JSON.stringify(raw) : (raw === undefined || raw === null ? '[]' : String(raw));
+                return;
+            }
+            el.value = raw === undefined || raw === null ? '' : String(raw);
+        }));
+    };
+
+    App.readPayrollSettingsValues = (root, spec, options = {}) => {
+        const sections = spec || PAYROLL_SETTINGS_SECTIONS;
+        const skipEmpty = !!options.skipEmpty;
+        const out = {};
+        sections.forEach(section => section.fields.forEach(field => {
+            if (!field.key || !root) return;
+            const el = root.querySelector(`[data-ps-key="${field.key}"]`);
+            if (!el) return;
+            if (field.type === 'checkbox') { out[field.key] = !!el.checked; return; }
+            const fieldType = field.type || 'number';
+            const raw = el.value;
+            if (raw === '' || raw === null || raw === undefined) {
+                if (skipEmpty) return;
+                if (field.json) out[field.key] = [];
+                else if (fieldType === 'number') out[field.key] = 0;
+                else out[field.key] = '';
+                return;
+            }
+            if (field.json) {
+                if (Array.isArray(raw)) { out[field.key] = raw; return; }
+                const text = String(raw).trim();
+                if (!text) { if (!skipEmpty) out[field.key] = []; return; }
+                try {
+                    const parsed = JSON.parse(text);
+                    if (!Array.isArray(parsed)) throw new Error('not-array');
+                    out[field.key] = parsed;
+                } catch (_) {
+                    throw new Error('صيغة شرائح الضريبة غير صحيحة (يجب أن تكون JSON مثل [{"upTo":5000,"rate":0}])');
+                }
+                return;
+            }
+            if (fieldType === 'number') { out[field.key] = App.num(raw); return; }
+            out[field.key] = String(raw);
+        }));
+        return out;
+    };
+
     // ───────────── النماذج ─────────────
     function fieldHtml(field, values) {
         if (field.type === 'section') return `<div class="form-section"><h4>${field.icon ? App.icon(field.icon) : ''}${escapeHtml(field.label)}</h4></div>`;
-        if (field.type === 'html') return `<div class="${field.full !== false ? 'full' : ''}">${field.html}</div>`;
+        if (field.type === 'html') return `<div class="${field.full !== false ? 'full' : ''} ${field.className || ''}">${field.html}</div>`;
         const value = values[field.key] !== undefined && values[field.key] !== null ? values[field.key] : (field.default !== undefined ? field.default : '');
         const required = field.required ? 'required' : '';
-        const cls = field.full ? 'full' : '';
+        const cls = `${field.full ? 'full' : ''} ${field.className || ''}`.trim();
         const help = field.help ? `<div class="help">${escapeHtml(field.help)}</div>` : '';
+        const readonly = field.readonly ? 'readonly' : '';
         if (field.type === 'checkbox') {
             return `<div class="field checkbox ${cls}"><input type="checkbox" id="f_${field.key}" name="${field.key}" ${value ? 'checked' : ''} ${field.disabled ? 'disabled' : ''}><label for="f_${field.key}">${escapeHtml(field.label)}</label></div>`;
         }
@@ -356,9 +618,13 @@
             return `<div class="field ${cls}"><label for="f_${field.key}">${escapeHtml(field.label)}${field.required ? ' *' : ''}</label><select id="f_${field.key}" name="${field.key}" ${required} ${field.disabled ? 'disabled' : ''}>${field.placeholder ? `<option value="">${escapeHtml(field.placeholder)}</option>` : ''}${options}</select>${help}</div>`;
         }
         if (field.type === 'textarea') {
-            return `<div class="field ${cls}"><label for="f_${field.key}">${escapeHtml(field.label)}</label><textarea id="f_${field.key}" name="${field.key}" rows="${field.rows || 3}" placeholder="${escapeHtml(field.placeholder || '')}" ${required}>${escapeHtml(value)}</textarea>${help}</div>`;
+            return `<div class="field ${cls}"><label for="f_${field.key}">${escapeHtml(field.label)}</label><textarea id="f_${field.key}" name="${field.key}" rows="${field.rows || 3}" placeholder="${escapeHtml(field.placeholder || '')}" ${readonly} ${required}>${escapeHtml(value)}</textarea>${help}</div>`;
         }
-        return `<div class="field ${cls}"><label for="f_${field.key}">${escapeHtml(field.label)}${field.required ? ' *' : ''}</label><input id="f_${field.key}" name="${field.key}" type="${field.type || 'text'}" value="${escapeHtml(value)}" placeholder="${escapeHtml(field.placeholder || '')}" ${field.min !== undefined ? `min="${field.min}"` : ''} ${field.max !== undefined ? `max="${field.max}"` : ''} ${field.step !== undefined ? `step="${field.step}"` : ''} ${required} ${field.disabled ? 'disabled' : ''}>${help}</div>`;
+        // [إضافة 2026-12-28] دعم حقل الصورة داخل النماذج (رفع من الجهاز أو رابط) مثل شعار الشركة
+        if (field.type === 'image') {
+            return App.imageField({ key: field.key, label: field.label, value, help: field.help || '', maxWidth: field.maxWidth || 480, wide: !!field.wide, placeholder: field.placeholder });
+        }
+        return `<div class="field ${cls}"><label for="f_${field.key}">${escapeHtml(field.label)}${field.required ? ' *' : ''}</label><input id="f_${field.key}" name="${field.key}" type="${field.type || 'text'}" value="${escapeHtml(value)}" placeholder="${escapeHtml(field.placeholder || '')}" ${field.min !== undefined ? `min="${field.min}"` : ''} ${field.max !== undefined ? `max="${field.max}"` : ''} ${field.step !== undefined ? `step="${field.step}"` : ''} ${readonly} ${required} ${field.disabled ? 'disabled' : ''}>${help}</div>`;
     }
 
     // بحث داخل قائمة مربعات الاختيار (اختيار متعدد مع بحث)
@@ -392,8 +658,8 @@
         });
     };
 
-    App.formModal = ({ title, fields = [], values = {}, submitLabel = 'حفظ', size = '', onSubmit, footerExtra = '', onOpen, dismissable = true, showCancel = true }) => {
-        const body = `<form id="modalForm" class="form-grid">${fields.map(f => fieldHtml(f, values)).join('')}<div class="full" id="modalFormError" style="color:var(--danger);font-size:12.5px;display:none"></div></form>`;
+    App.formModal = ({ title, fields = [], values = {}, submitLabel = 'حفظ', size = '', onSubmit, footerExtra = '', onOpen, dismissable = true, showCancel = true, gridClass = '' }) => {
+        const body = `<form id="modalForm" class="form-grid ${gridClass || ''}">${fields.map(f => fieldHtml(f, values)).join('')}<div class="full" id="modalFormError" style="color:var(--danger);font-size:12.5px;display:none"></div></form>`;
         const modal = App.rawModal({
             title, body, size, dismissable,
             footer: `${footerExtra}<button class="btn btn-primary" id="modalSubmit">${escapeHtml(submitLabel)}</button>${showCancel ? '<button class="btn" data-close>إلغاء</button>' : ''}`,
@@ -401,14 +667,19 @@
                 const form = root.querySelector('#modalForm');
                 const errorEl = root.querySelector('#modalFormError');
                 const submitBtn = root.querySelector('#modalSubmit');
+                // [إضافة 2026-12-28] ربط حقول الصور (رفع/معاينة/إزالة) تلقائيًا داخل أي نموذج
+                fields.forEach(field => {
+                    if (field.type === 'image' && field.key) App.bindImageField(form, field.key, { maxWidth: field.maxWidth || 480 });
+                });
                 if (onOpen) onOpen(root, close, form);
                 App.bindCheckSearch(form);
                 const submit = async () => {
                     const data = {};
                     for (const field of fields) {
-                        if (field.type === 'section' || field.type === 'html' || !field.key) continue;
+                        if (field.type === 'section' || field.type === 'html' || !field.key || field.skipSubmit) continue;
                         if (field.type === 'checkbox') data[field.key] = !!form.querySelector(`[name="${field.key}"]`)?.checked;
                         else if (field.type === 'checks' || field.type === 'checksearch') data[field.key] = Array.from(form.querySelectorAll(`[name="${field.key}"]:checked`)).map(el => el.value);
+                        else if (field.type === 'image') data[field.key] = App.imageFieldValue(form, field.key);
                         else {
                             const el = form.querySelector(`[name="${field.key}"]`);
                             data[field.key] = el ? el.value : '';
@@ -668,6 +939,64 @@
         grades: () => (App.state.data.jobGrades || []).map(g => ({ value: g.id, label: g.name })),
         allowances: () => (App.state.data.allowanceTypes || []).map(a => ({ value: a.id, label: a.name })),
         deductions: () => (App.state.data.deductionTypes || []).map(d => ({ value: d.id, label: d.name }))
+    };
+
+    // [إضافة 2026-12-28] نموذج إسناد بدل/خصم مشترك بين واجهة «بدلات وخصومات الموظفين»
+    // وواجهة الموظف، حتى يكون الحفظ في نفس المجموعتين وبنفس الحقول والتحقق من الجهتين.
+    App.assignmentModal = ({ record = null, employeeId = '', employeeLocked = false, title = '', onSave }) => {
+        const recordKind = record
+            ? ((record.kind === 'بدل' || record.kind === 'allowance') ? 'allowance' : 'deduction')
+            : 'allowance';
+        const fields = [
+            { key: 'kind', label: 'النوع', type: 'select', options: [{ value: 'allowance', label: 'بدل' }, { value: 'deduction', label: 'خصم' }] },
+            ...(employeeLocked ? [] : [{ key: 'employeeId', label: 'الموظف', type: 'select', options: App.options.employees(), required: true }]),
+            { key: 'allowanceTypeId', label: 'نوع البدل', type: 'select', options: App.options.allowances(), placeholder: '—' },
+            { key: 'deductionTypeId', label: 'نوع الخصم', type: 'select', options: App.options.deductions(), placeholder: '—' },
+            { key: 'amount', label: 'المبلغ (فارغ = قيمة النوع)', type: 'number', step: '0.01' },
+            { key: 'effectiveDate', label: 'تاريخ السريان', type: 'date', default: App.today() },
+            { key: 'endDate', label: 'تاريخ الانتهاء', type: 'date' },
+            { key: 'status', label: 'الحالة', type: 'select', options: [{ value: 'active', label: 'نشط' }, { value: 'inactive', label: 'موقوف' }] },
+            { key: 'notes', label: 'ملاحظات', type: 'textarea', full: true }
+        ];
+        const values = record
+            ? { ...record, kind: recordKind, employeeId: employeeId || record.employeeId || '' }
+            : { kind: 'allowance', employeeId: employeeId || '', effectiveDate: App.today(), status: 'active' };
+        return App.formModal({
+            title: title || (record ? 'تعديل إسناد' : 'إسناد بدل أو خصم'),
+            fields,
+            values,
+            onOpen: (root, close, form) => {
+                const kindSel = form.querySelector('[name="kind"]');
+                const allowField = form.querySelector('[name="allowanceTypeId"]')?.closest('.field');
+                const dedField = form.querySelector('[name="deductionTypeId"]')?.closest('.field');
+                const syncKind = () => {
+                    const isAllowance = kindSel && kindSel.value === 'allowance';
+                    if (allowField) allowField.style.display = isAllowance ? '' : 'none';
+                    if (dedField) dedField.style.display = isAllowance ? 'none' : '';
+                };
+                if (kindSel) {
+                    kindSel.addEventListener('change', syncKind);
+                    syncKind();
+                }
+            },
+            onSubmit: async data => {
+                const isAllowance = data.kind === 'allowance';
+                const typeId = isAllowance ? data.allowanceTypeId : data.deductionTypeId;
+                if (!typeId) throw new Error(isAllowance ? 'اختر نوع البدل' : 'اختر نوع الخصم');
+                const resolvedEmployeeId = employeeLocked ? (employeeId || data.employeeId || '') : data.employeeId;
+                if (!resolvedEmployeeId && !employeeLocked) throw new Error('اختر الموظف');
+                const payload = {
+                    employeeId: resolvedEmployeeId,
+                    [isAllowance ? 'allowanceTypeId' : 'deductionTypeId']: typeId,
+                    amount: data.amount === '' ? '' : App.num(data.amount),
+                    effectiveDate: data.effectiveDate || '',
+                    endDate: data.endDate || '',
+                    status: data.status || 'active',
+                    notes: data.notes || ''
+                };
+                await onSave(payload, { isAllowance, kind: data.kind, data, record });
+            }
+        });
     };
 
     // ───────────── أعمدة فترات الدوام ─────────────
@@ -989,7 +1318,8 @@
             const hasModuleEntry = Object.prototype.hasOwnProperty.call(perms, module);
             if (hasModuleEntry && allows(perms[module], action)) return true;
             if (scopedKeys.length) return scopedKeys.some(k => allows(perms[k], action));
-            return hasModuleEntry ? allows(perms[module], action) : false;
+            // [تعديل 2026-12-27] حذف فحص مكرر بعد الفحصين أعلاه
+            return false;
         }
         return allows(entry, action);
     };
