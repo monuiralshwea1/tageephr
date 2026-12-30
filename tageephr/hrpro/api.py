@@ -1735,7 +1735,7 @@ def leave_create(ctx):
 	from_time = str(body.get("fromTime") or "").strip()
 	to_time = str(body.get("toTime") or "").strip()
 	days = engine.count_leave_days(s, frm, to, leave_type)
-	if str(leave_type.get("unitMode") or "").lower() in ("hours", "partial_hours", "time") and from_time and to_time:
+	if engine.is_partial_hours_leave_type(leave_type) and from_time and to_time:
 		hours, minutes = engine.leave_request_hours(s, emp, leave_type, frm, to, from_time, to_time)
 		days = round2(hours / engine.leave_type_hours_per_day(s, emp, leave_type)) if engine.leave_type_hours_per_day(s, emp, leave_type) else 0
 		if minutes <= 0:
@@ -1814,7 +1814,7 @@ def leave_update_request(ctx, req_id):
 	from_time = str(body.get("fromTime") or request.get("fromTime") or "").strip()
 	to_time = str(body.get("toTime") or request.get("toTime") or "").strip()
 	days = engine.count_leave_days(state, frm, to, leave_type)
-	if str(leave_type.get("unitMode") or "").lower() in ("hours", "partial_hours", "time") and from_time and to_time:
+	if engine.is_partial_hours_leave_type(leave_type) and from_time and to_time:
 		hours, minutes = engine.leave_request_hours(state, emp, leave_type, frm, to, from_time, to_time)
 		days = round2(hours / engine.leave_type_hours_per_day(state, emp, leave_type)) if engine.leave_type_hours_per_day(state, emp, leave_type) else 0
 	else:

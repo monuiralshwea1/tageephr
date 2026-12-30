@@ -1192,10 +1192,23 @@ def leave_type_hours_per_day(state, employee, leave_type=None):
 	return employee_work_hours(state, employee)
 
 
+def is_partial_hours_leave_type(leave_type):
+	"""هل نوع الإجازة جزئي/ساعي؟ يتعرف على الوضع القديم أو الأنواع القادمة من ERPNext."""
+	if not isinstance(leave_type, dict):
+		return False
+	mode = str(leave_type.get("unitMode") or leave_type.get("leaveUnit") or "").strip().lower()
+	if mode in ("hours", "partial_hours", "time", "hourly", "partial"):
+		return True
+	category = str(leave_type.get("leaveCategory") or "").strip().lower()
+	if category == "annual_short" or "short" in category or "partial" in category or "hour" in category:
+		return True
+	name = str(leave_type.get("name") or "").lower()
+	return any(token in name for token in ("قصير", "جزئي", "بالساعات", "short", "partial"))
+
+
 def leave_request_hours(state, employee, leave_type, frm, to, start_time=None, end_time=None):
 	"""تحسب ساعات الإجازة بدقة للدخول/الخروج أو الأيام الكاملة."""
-	unit_mode = str((leave_type or {}).get("unitMode") or "full_day").lower()
-	if unit_mode in ("hours", "partial_hours", "time") and start_time and end_time:
+	if is_partial_hours_leave_type(leave_type) and start_time and end_time:
 		start = parse_time_to_minutes(start_time)
 		end = parse_time_to_minutes(end_time)
 		if start is not None and end is not None:

@@ -2458,17 +2458,39 @@
                 const toTimeEl = form.querySelector('[name="toTime"]');
                 const preview = form.querySelector('#leaveHoursPreview');
 
+                // يحدد الإجازة الجزئية/الساعية حتى لو غاب unitMode أو اختلف اسم النوع في قاعدة الإنتاج.
+                const isPartialLeaveType = type => {
+                    if (!type) return false;
+                    const mode = String(type.unitMode || type.leaveUnit || '').trim().toLowerCase();
+                    if (['hours', 'partial_hours', 'time', 'hourly', 'partial'].includes(mode)) return true;
+                    const category = String(type.leaveCategory || '').trim().toLowerCase();
+                    if (category === 'annual_short' || category.includes('short') || category.includes('partial') || category.includes('hour')) return true;
+                    const name = String(type.name || '');
+                    return /(^|\s)(قصير|قصيرة|جزئي|جزئية)(?=$|\s)|بالساعات|short|partial/i.test(name);
+                };
+                const setTimeFieldsVisible = visible => {
+                    [fromTimeEl, toTimeEl].forEach(el => {
+                        if (!el) return;
+                        const field = el.closest('.field') || el.parentElement;
+                        if (!field) return;
+                        field.classList.toggle('hidden', !visible);
+                        field.style.display = visible ? '' : 'none';
+                    });
+                };
                 const refresh = () => {
-                    const type = (A.state.data.leaveTypes || []).find(t => t.id === (typeEl ? typeEl.value : '')) || {};
+                    const type = (A.state.data.leaveTypes || []).find(t => String(t.id) === String(typeEl ? typeEl.value : '')) || {};
                     const emp = empEl ? A.employeeById(empEl.value) : null;
-                    const partial = ['hours','partial_hours','time'].includes(String(type.unitMode || '').toLowerCase());
-                    const timeFields = [fromTimeEl, toTimeEl];
-                    timeFields.forEach(el => { if (el) el.closest('.field')?.classList.toggle('hidden', !partial); });
-                    if (partial && emp && !fromTimeEl.value && !toTimeEl.value) {
-                        const shift = (A.state.data.workShifts || []).find(s => s.id === emp.shiftId);
-                        const periods = shift && shift.periods ? shift.periods : [];
-                        if (periods[0]) fromTimeEl.value = periods[0].startTime || '08:00';
-                        if (periods[0]) toTimeEl.value = periods[0].endTime || '17:00';
+                    const partial = isPartialLeaveType(type);
+                    setTimeFieldsVisible(partial);
+                    if (partial) {
+                        const shift = emp ? (A.state.data.workShifts || []).find(s => s.id === emp.shiftId) : null;
+                        const periods = shift && Array.isArray(shift.periods) ? shift.periods : [];
+                        if (fromTimeEl && !fromTimeEl.value) {
+                            fromTimeEl.value = (periods[0] && periods[0].startTime) || '08:00';
+                        }
+                        if (toTimeEl && !toTimeEl.value) {
+                            toTimeEl.value = (periods[0] && periods[0].endTime) || '17:00';
+                        }
                     }
                     if (!partial) {
                         if (preview) preview.innerHTML = '';
@@ -2494,11 +2516,14 @@
                         ? `<div class="alert info"><div>المدة: <strong>${hours.toFixed(2)} ساعة</strong> (${A.numFmt(minutes)} دقيقة) — تقابل <strong>${days.toFixed(3)} يومًا من الدوام</strong> وفق دوام الموظف (${workHours} ساعة/يوم).</div></div>`
                         : '<div class="small muted">اختر وقت البداية والنهاية لعرض الساعات والأيام المستهلكة.</div>';
                 };
-                if (empEl) empEl.onchange = refresh;
-                if (typeEl) typeEl.onchange = refresh;
-                if (fromTimeEl) fromTimeEl.onchange = refresh;
-                if (toTimeEl) toTimeEl.onchange = refresh;
+                // مستمع على مستوى النموذج يضمن التحديث مع القوائم المخصصة القابلة للبحث (تطلق change).
+                form.addEventListener('change', refresh);
+                form.addEventListener('input', e => {
+                    const name = e.target && e.target.name;
+                    if (name === 'fromTime' || name === 'toTime') refresh();
+                });
                 refresh();
+                setTimeout(refresh, 0);
             },
             onSubmit: async data => {
                 const result = request
