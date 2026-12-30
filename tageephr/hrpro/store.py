@@ -123,6 +123,7 @@ def load_state() -> dict:
 	# دمج الإعدادات الجديدة مع المحفوظة
 	state["settings"] = {**DEFAULT_SETTINGS, **(state.get("settings") or {})}
 	state["settings"]["notifications"] = {**DEFAULT_SETTINGS["notifications"], **((state["settings"].get("notifications") or {}))}
+	state["settings"]["selfServiceCustomization"] = {**DEFAULT_SETTINGS["selfServiceCustomization"], **((state["settings"].get("selfServiceCustomization") or {}))}
 	# ترحيل ألوان القائمة الجانبية القديمة إلى اللون الافتراضي الجديد
 	_legacy_sidebars = {"#0b1526", "#3f51b5", "#283593"}
 	if str(state["settings"].get("sidebarColor") or "").strip().lower() in _legacy_sidebars:

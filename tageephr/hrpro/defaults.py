@@ -100,6 +100,16 @@ DEFAULT_SETTINGS = {
 	"printHrManagerName": "", "printDirectorName": "",
 	"printFontFamily": '"Segoe UI", Tahoma, sans-serif', "printFontSize": 12,
 	"payslipFooterNote": "", "allowEmployeeSelfService": True,
+	# تخصيصات واجهة الخدمة الذاتية — افتراضيًا تكون البطاقات والأقسام الحساسة مخفية.
+	"selfServiceCustomization": {
+		"showBaseSalary": False, "showLeaveBalance": False,
+		"showAttendance": False, "showTasks": False, "showDailyWorks": False,
+		"showAdvances": False, "showRequests": False,
+		"showPayslips": False, "showLeaveBalances": False,
+		"showLeaves": False, "showNotes": False, "showCirculars": False,
+		"showPunch": True, "showLeaveRequestButton": True,
+		"showAdvanceRequestButton": True, "showComplaintButton": True,
+	},
 	"fingerprintDevice": {"type": "none", "ip": "", "port": 4370, "user": "", "pass": "", "syncMode": "manual"},
 	"notifications": {"enabled": True, "lateMinutes": 30, "missingPunch": True,
 	                  "contractExpiryDays": 60, "documentExpiryDays": 60, "lowLeaveBalanceDays": 3,
@@ -139,7 +149,8 @@ DEFAULT_LEAVE_POLICY = {
 }
 
 DEFAULT_LEAVE_TYPES = [
-	{"id": "lt_annual", "name": "إجازة سنوية", "daysPerYear": 21, "isPaid": True, "isCarryOver": True, "maxCarryOver": 30, "accrual": "monthly", "color": "#2563eb", "requiresApproval": True, "countWeekends": False, "description": "الإجازة السنوية المستحقة نظامًا"},
+	{"id": "lt_annual", "name": "إجازة سنوية", "daysPerYear": 30, "leaveCategory": "annual", "unitMode": "full_day", "parentLeaveTypeId": "", "deductFromParent": False, "hoursPerWorkingDay": 0, "isPaid": True, "isCarryOver": True, "maxCarryOver": 30, "accrual": "monthly", "color": "#2563eb", "requiresApproval": True, "countWeekends": False, "description": "الإجازة السنوية المستحقة نظامًا — 30 يومًا و300 ساعة عند دوام 10 ساعات"},
+	{"id": "lt_annual_short", "name": "إجازة سنوية قصيرة", "daysPerYear": 0, "leaveCategory": "annual_short", "unitMode": "partial_hours", "parentLeaveTypeId": "lt_annual", "deductFromParent": True, "hoursPerWorkingDay": 0, "isPaid": True, "isCarryOver": False, "maxCarryOver": 0, "accrual": "manual", "color": "#7c3aed", "requiresApproval": True, "countWeekends": False, "minMinutes": 15, "maxMinutes": 600, "description": "إجازة فرعية من الرصيد السنوي تُخصم بالساعات والدقائق"},
 	{"id": "lt_sick", "name": "إجازة مرضية", "daysPerYear": 30, "isPaid": True, "isCarryOver": False, "maxCarryOver": 0, "accrual": "annual", "color": "#dc2626", "requiresApproval": True, "countWeekends": False, "description": "إجازة مرضية بموجب تقرير طبي"},
 	{"id": "lt_emergency", "name": "إجازة طارئة", "daysPerYear": 5, "isPaid": True, "isCarryOver": False, "maxCarryOver": 0, "accrual": "annual", "color": "#f59e0b", "requiresApproval": True, "countWeekends": False, "description": "ظروف طارئة"},
 	{"id": "lt_maternity", "name": "إجازة أمومة", "daysPerYear": 70, "isPaid": True, "isCarryOver": False, "maxCarryOver": 0, "accrual": "annual", "color": "#db2777", "requiresApproval": True, "countWeekends": False, "gender": "female", "description": "إجازة وضع نظامية"},

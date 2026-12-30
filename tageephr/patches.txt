@@ -6,3 +6,4 @@
 # Patches added in this section will be executed after doctypes are migrated
 tageephr.hrpro.patches.ensure_state_table
 tageephr.hrpro.patches.migrate_calculation_basis
+tageephr.hrpro.patches.migrate_annual_leave_hours

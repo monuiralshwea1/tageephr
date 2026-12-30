@@ -488,6 +488,7 @@
                     const now = new Date();
                     A.formModal({
                         title: 'فترة رواتب جديدة',
+                        size: 'lg',
                         fields: [
                             { key: 'month', label: 'الشهر', type: 'select', options: Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: A.monthName(i + 1) })), default: String(now.getMonth() + 1) },
                             { key: 'year', label: 'السنة', type: 'number', default: now.getFullYear() },
@@ -497,8 +498,11 @@
                         ],
                         values: { month: String(now.getMonth() + 1), year: now.getFullYear() },
                         onSubmit: async data => {
-                            await A.post('/payroll/periods', data);
-                            A.closeModal(); A.toast('تم إنشاء الفترة'); renderPeriods(true);
+                            await A.post('/payroll/periods', {
+                                month: data.month, year: data.year, name: data.name || '',
+                                fromDate: data.fromDate || '', toDate: data.toDate || ''
+                            });
+                            A.closeModal(); A.toast('تم إنشاء فترة الرواتب'); renderPeriods(true);
                         }
                     });
                 };
@@ -570,6 +574,7 @@
                             <div class="stat-line"><span>آخر راتب</span><strong>${A.money(eos.lastSalary)}</strong></div>
                             <div class="stat-line"><span>أيام الخدمة</span><strong>${A.numFmt(eos.totalDays)} يوم</strong></div>
                             <div class="stat-line"><span>أيام إجازة غير مستخدمة</span><strong>${A.numFmt(eos.unusedLeaveDays, 1)}</strong></div>
+                            <div class="stat-line"><span>رصيد الإجازة المتبقي بالساعات</span><strong>${A.numFmt(eos.unusedLeaveHours, 2)} ساعة</strong></div>
                             <div class="stat-line"><span>إجمالي التسوية</span><strong>${A.money(eos.total)}</strong></div>
                             <button class="btn btn-primary mt" id="eosSave">${A.icon('check')} حفظ التسوية</button>
                         </div>`;
@@ -1115,14 +1120,14 @@
                     render: row => {
                         const v = row[c.key];
                         if (c.type === 'money') return A.money(v);
-                        if (c.type === 'number') return A.numFmt(v, 0);
+                        if (c.type === 'number') return A.numFmt(v, state.reportId === 'leave_balances' ? 1 : 0);
                         if (c.type === 'date') return A.date(v);
                         if (c.type === 'datetime') return A.dateTime(v);
                         return h(v);
                     }
                 }));
                 const hasTotals = Object.keys(r.totals || {}).length > 0;
-                const footerCells = hasTotals ? r.columns.map((c, i) => ({ content: i === 0 ? 'الإجمالي' : (r.totals[c.key] !== undefined ? (c.type === 'money' ? A.money(r.totals[c.key]) : A.numFmt(r.totals[c.key])) : ''), align: c.type === 'money' || c.type === 'number' ? 'left' : '' })) : null;
+                const footerCells = hasTotals ? r.columns.map((c, i) => ({ content: i === 0 ? 'الإجمالي' : (r.totals[c.key] !== undefined ? (c.type === 'money' ? A.money(r.totals[c.key]) : A.numFmt(r.totals[c.key], c.type === 'number' && state.reportId === 'leave_balances' ? 1 : 0)) : ''), align: c.type === 'money' || c.type === 'number' ? 'left' : '' })) : null;
                 document.getElementById('repResult').innerHTML = `
                     <div class="toolbar" style="border-bottom:0"><span class="small muted">${A.numFmt(rows.length)} سجل${state.query ? ` من ${A.numFmt(r.count)}` : ''}</span></div>
                     ${A.table({ columns, rows, footer: footerCells, empty: 'لا توجد نتائج للفلاتر المحددة' })}`;
@@ -1791,6 +1796,11 @@
                     <div class="field"><label>نسبة الضريبة الثابتة %</label><input type="number" step="0.01" id="s_taxRate" value="${s.taxRate || 0}"></div>
                     <div class="field"><label>الإعفاء الضريبي</label><input type="number" step="0.01" id="s_taxExemptLimit" value="${s.taxExemptLimit || 0}"></div>
                     <div class="field full"><label>ملاحظة أسفل كشوف الرواتب</label><textarea id="s_payslipFooterNote" rows="2">${h(s.payslipFooterNote || '')}</textarea></div>
+                    <div class="form-section full"><h4>${A.icon('user')} تخصيص الخدمة الذاتية</h4></div>
+                    <div class="field full"><div class="help">كل البطاقة والقسم مخفي افتراضيًا ما لم تُفعّله للموظف.</div></div>
+                    ${(() => { const c = s.selfServiceCustomization || {}; const opts = [
+                        ['baseSalary','الراتب الأساسي','BaseSalary'],['leaveBalance','رصيد الإجازة','LeaveBalance'],['attendance','الحضور والتأخير','Attendance'],['tasks','مهامي','Tasks'],['dailyWorks','أعمالي اليومية','DailyWorks'],['advances','السلف','Advances'],['requests','طلباتي وشكاواي','Requests'],['payslips','كشوف رواتبي','Payslips'],['leaveBalances','أرصدة إجازاتي','LeaveBalances'],['leaves','جدول إجازاتي','Leaves'],['notes','ملاحظاتي','Notes'],['circulars','التعميمات','Circulars'],['punch','بصمة الجوال','Punch'],['leaveRequestButton','زر طلب إجازة','LeaveRequestButton'],['advanceRequestButton','زر طلب سلفة','AdvanceRequestButton'],['complaintButton','زر شكوى أو طلب','ComplaintButton']
+                    ]; return opts.map(([k,l,cap]) => `<div class="field"><label class="switch"><input type="checkbox" id="ssc_${k}" ${c['show'+cap] ? 'checked' : ''}> ${l}</label></div>`).join(''); })()}
                     ${canEdit ? `<div class="full"><button type="submit" class="btn btn-primary">${A.icon('check')} حفظ الإعدادات العامة</button></div>` : '<div class="full small muted">وضع العرض فقط — لا تملك صلاحية تعديل الإعدادات العامة.</div>'}
                 </form>`;
                 const generalForm = document.getElementById('generalForm');
@@ -1827,7 +1837,25 @@
                         gosiEmployeeRate: A.num(val('s_gosiEmployeeRate')), gosiEmployerRate: A.num(val('s_gosiEmployerRate')),
                         socialInsuranceSalaryCap: A.num(val('s_socialInsuranceSalaryCap')), socialInsuranceSalaryFloor: A.num(val('s_socialInsuranceSalaryFloor')),
                         taxRate: A.num(val('s_taxRate')), taxExemptLimit: A.num(val('s_taxExemptLimit')),
-                        payslipFooterNote: val('s_payslipFooterNote')
+                        payslipFooterNote: val('s_payslipFooterNote'),
+                        selfServiceCustomization: {
+                            showBaseSalary: document.getElementById('ssc_baseSalary').checked,
+                            showLeaveBalance: document.getElementById('ssc_leaveBalance').checked,
+                            showAttendance: document.getElementById('ssc_attendance').checked,
+                            showTasks: document.getElementById('ssc_tasks').checked,
+                            showDailyWorks: document.getElementById('ssc_dailyWorks').checked,
+                            showAdvances: document.getElementById('ssc_advances').checked,
+                            showRequests: document.getElementById('ssc_requests').checked,
+                            showPayslips: document.getElementById('ssc_payslips').checked,
+                            showLeaveBalances: document.getElementById('ssc_leaveBalances').checked,
+                            showLeaves: document.getElementById('ssc_leaves').checked,
+                            showNotes: document.getElementById('ssc_notes').checked,
+                            showCirculars: document.getElementById('ssc_circulars').checked,
+                            showPunch: document.getElementById('ssc_punch').checked,
+                            showLeaveRequestButton: document.getElementById('ssc_leaveRequestButton').checked,
+                            showAdvanceRequestButton: document.getElementById('ssc_advanceRequestButton').checked,
+                            showComplaintButton: document.getElementById('ssc_complaintButton').checked
+                        }
                     };
                     try {
                         const saved = await A.put('/settings', { settings });
@@ -2272,6 +2300,7 @@
             const myAdvances = overview.advances || [];
             const att = data.attendance || {};
             const balances = data.balances || overview.balances || [];
+            const selfConfig = (A.state.data.settings || {}).selfServiceCustomization || {};
             view.innerHTML = `
                 <div class="card">
                     <div class="profile-hero">
@@ -2304,10 +2333,10 @@
                     </div>
                 </div>
                 <div class="grid grid-4 mt">
-                    ${kpi('الراتب الأساسي', A.money(employee.baseSalary, false), 'wallet')}
-                    ${kpi('رصيد الإجازة', A.numFmt(balances.reduce((s, b) => s + A.num(b.balance), 0), 1) + ' يوم', 'palmtree', 'info')}
-                    ${kpi('مهامي المفتوحة', A.numFmt(myTasks.filter(t => !['completed', 'cancelled'].includes(t.status)).length), 'check', 'warn')}
-                    ${kpi('طلباتي المعلّقة', A.numFmt(myRequests.filter(r => r.status === 'pending').length), 'list', 'warn')}
+                    ${selfConfig.showBaseSalary ? kpi('الراتب الأساسي', A.money(employee.baseSalary, false), 'wallet') : ''}
+                    ${selfConfig.showLeaveBalance ? kpi('رصيد الإجازة', A.numFmt(balances.reduce((s, b) => s + A.num(b.balance), 0), 1) + ' يوم', 'palmtree', 'info') : ''}
+                    ${selfConfig.showTasks ? kpi('مهامي المفتوحة', A.numFmt(myTasks.filter(t => !['completed', 'cancelled'].includes(t.status)).length), 'check', 'warn') : ''}
+                    ${selfConfig.showRequests ? kpi('طلباتي المعلّقة', A.numFmt(myRequests.filter(r => r.status === 'pending').length), 'list', 'warn') : ''}
                 </div>
                 <div class="grid grid-auto mt" style="gap:10px">
                     <div class="stat-line"><span>حضور الشهر</span><strong>${A.numFmt(att.presentDays)} يوم</strong></div>
@@ -2417,21 +2446,63 @@
                 <div class="card mt"><div class="card-head"><h3>أرصدة إجازاتي</h3></div><div class="card-pad">
                     ${balances.length ? balances.map(b => `<div class="stat-line"><span>${h(A.leaveTypeName(b.leaveTypeId))} (${b.year})</span><strong>${A.numFmt(b.balance, 1)} يوم</strong></div>`).join('') : empty('لا توجد أرصدة')}
                 </div></div>`;
-            document.getElementById('selfLeave').onclick = () => A.formModal({
-                title: 'طلب إجازة',
-                fields: [
-                    { key: 'leaveTypeId', label: 'نوع الإجازة', type: 'select', options: A.options.leaves(), required: true },
-                    { key: 'fromDate', label: 'من', type: 'date', default: A.today(), required: true },
-                    { key: 'toDate', label: 'إلى', type: 'date', default: A.today(), required: true },
-                    { key: 'reason', label: 'السبب', type: 'textarea', full: true }
-                ],
-                onSubmit: async values => {
-                    const result = await A.post('/leaves/requests', { ...values, employeeId: employee.id });
-                    A.closeModal(); A.toast(result.message); A.route();
-                }
+            const hideCardByHeading = label => {
+                view.querySelectorAll('.card-head h3').forEach(h3 => {
+                    if (String(h3.textContent || '').trim() === label) {
+                        const card = h3.closest('.card');
+                        if (card) card.style.display = 'none';
+                    }
+                });
+            };
+            if (!selfConfig.showTasks) hideCardByHeading('مهامي');
+            if (!selfConfig.showDailyWorks) hideCardByHeading('أعمالي اليومية');
+            if (!selfConfig.showRequests) hideCardByHeading('طلباتي وشكاواي');
+            if (!selfConfig.showNotes) hideCardByHeading('ملاحظاتي');
+            if (!selfConfig.showCirculars) hideCardByHeading('التعميمات الموجهة إليّ');
+            if (!selfConfig.showPayslips) hideCardByHeading('كشوف رواتبي');
+            if (!selfConfig.showLeaves) hideCardByHeading('إجازاتي');
+            if (!selfConfig.showLeaveBalances) hideCardByHeading('أرصدة إجازاتي');
+            if (!selfConfig.showPunch) { const punchCard = view.querySelector('.punch-mini')?.closest('.card'); if (punchCard) punchCard.style.display = 'none'; }
+            if (!selfConfig.showLeaveRequestButton) { const b = document.getElementById('selfLeave'); if (b) b.style.display = 'none'; }
+            if (!selfConfig.showAdvanceRequestButton) { const b = document.getElementById('selfAdvance'); if (b) b.style.display = 'none'; }
+            if (!selfConfig.showComplaintButton) { const b = document.getElementById('selfComplaint'); if (b) b.style.display = 'none'; }
+            // بطاقات KPI الحساسة مخفية افتراضيًا وفق تخصيص الخدمة الذاتية.
+            view.querySelectorAll('.kpi-card, .stat-line').forEach(node => {
+                const text = String(node.textContent || '');
+                if (!selfConfig.showBaseSalary && text.includes('الراتب الأساسي')) node.style.display = 'none';
+                if (!selfConfig.showLeaveBalance && text.includes('رصيد الإجازة')) node.style.display = 'none';
+                if (!selfConfig.showAttendance && (text.includes('حضور الشهر') || text.includes('تأخير الشهر'))) node.style.display = 'none';
+                if (!selfConfig.showAdvances && text.includes('سلفي النشطة')) node.style.display = 'none';
+                if (!selfConfig.showTasks && text.includes('مهامي المفتوحة')) node.style.display = 'none';
+                if (!selfConfig.showRequests && text.includes('طلباتي المعلّقة')) node.style.display = 'none';
             });
-            document.getElementById('selfAdvance').onclick = () => A.selfRequestModal('advance', employee, () => A.route());
-            document.getElementById('selfComplaint').onclick = () => A.selfRequestModal('complaint', employee, () => A.route());
+
+            const selfLeaveBtn = document.getElementById('selfLeave');
+            if (selfLeaveBtn) selfLeaveBtn.onclick = () => {
+                if (typeof A.openLeaveRequestModal === 'function') {
+                    A.openLeaveRequestModal(employee.id, () => A.route());
+                } else {
+                    A.formModal({
+                        title: 'طلب إجازة',
+                        fields: [
+                            { key: 'leaveTypeId', label: 'نوع الإجازة', type: 'select', options: A.options.leaves(), required: true },
+                            { key: 'fromDate', label: 'من', type: 'date', default: A.today(), required: true },
+                            { key: 'toDate', label: 'إلى', type: 'date', default: A.today(), required: true },
+                            { key: 'fromTime', label: 'من وقت', type: 'time' },
+                            { key: 'toTime', label: 'إلى وقت', type: 'time' },
+                            { key: 'reason', label: 'السبب', type: 'textarea', full: true }
+                        ],
+                        onSubmit: async values => {
+                            const result = await A.post('/leaves/requests', { ...values, employeeId: employee.id });
+                            A.closeModal(); A.toast(result.message); A.route();
+                        }
+                    });
+                }
+            };
+            const selfAdvanceBtn = document.getElementById('selfAdvance');
+            if (selfAdvanceBtn) selfAdvanceBtn.onclick = () => A.selfRequestModal('advance', employee, () => A.route());
+            const selfComplaintBtn = document.getElementById('selfComplaint');
+            if (selfComplaintBtn) selfComplaintBtn.onclick = () => A.selfRequestModal('complaint', employee, () => A.route());
             // ── بصمة جهاز الموظف (WebAuthn): لا تُقبل بصمة الحضور إلا من جواله هو ──
             const b64ToBytes = value => {
                 const text = String(value || '').replace(/-/g, '+').replace(/_/g, '/');

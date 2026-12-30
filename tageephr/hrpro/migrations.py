@@ -8,9 +8,64 @@ from __future__ import annotations
 from typing import Dict, Any
 
 from . import engine, store
+from .utils import num, round2
 
 
 CALCULATION_BASIS_MIGRATION = "2026-12-28-calculation-basis-v1"
+ANNUAL_SUBTYPE_MIGRATION = "2026-12-30-annual-leave-hours-v1"
+
+
+def migrate_annual_leave_subtypes() -> Dict[str, Any]:
+	"""ترحيل الإجازات السنوية القديمة ودعم الإجازات الفرعية بالساعات."""
+	state = store.load_state()
+	migrations = state.setdefault("_migrations", {})
+	if migrations.get("annual_leave_hours") == ANNUAL_SUBTYPE_MIGRATION:
+		return {"skipped": True, "migration": ANNUAL_SUBTYPE_MIGRATION}
+
+	annual = next((t for t in (state.get("leaveTypes") or [])
+	               if t.get("id") == "lt_annual" or "سنوي" in str(t.get("name") or "")), None)
+	if annual:
+		annual.setdefault("leaveCategory", "annual")
+		annual.setdefault("unitMode", "full_day")
+		annual.setdefault("parentLeaveTypeId", "")
+		annual.setdefault("deductFromParent", False)
+		annual.setdefault("hoursPerWorkingDay", 0)
+	else:
+		annual = {"id": "lt_annual", "name": "إجازة سنوية", "daysPerYear": 30,
+		          "leaveCategory": "annual", "unitMode": "full_day", "parentLeaveTypeId": "",
+		          "deductFromParent": False, "hoursPerWorkingDay": 0,
+		          "isPaid": True, "isCarryOver": True, "accrual": "monthly", "requiresApproval": True,
+		          "countWeekends": False, "color": "#2563eb"}
+		state.setdefault("leaveTypes", []).append(annual)
+
+	short = next((t for t in (state.get("leaveTypes") or [])
+	              if t.get("id") == "lt_annual_short" or "سنوية قصيرة" in str(t.get("name") or "")), None)
+	if not short:
+		short = {"id": "lt_annual_short", "name": "إجازة سنوية قصيرة", "daysPerYear": 0,
+		         "leaveCategory": "annual_short", "unitMode": "partial_hours",
+		         "parentLeaveTypeId": annual["id"], "deductFromParent": True,
+		         "hoursPerWorkingDay": 0, "isPaid": True, "isCarryOver": False,
+		         "accrual": "manual", "requiresApproval": True, "countWeekends": False,
+		         "minMinutes": 15, "maxMinutes": 600, "color": "#7c3aed"}
+		state.setdefault("leaveTypes", []).append(short)
+
+	for leave_type in state.get("leaveTypes") or []:
+		leave_type.setdefault("unitMode", "full_day")
+		leave_type.setdefault("parentLeaveTypeId", "")
+		leave_type.setdefault("deductFromParent", False)
+		leave_type.setdefault("hoursPerWorkingDay", 0)
+
+	# ضبط أرصدة الموظفين الرئيسية والحقول الساعية المشتقة.
+	for balance in state.get("leaveBalances") or []:
+		if balance.get("leaveTypeId") == annual["id"]:
+			balance.setdefault("usedHours", round2(num(balance.get("used")) * 10))
+			balance.setdefault("balanceHours", round2(num(balance.get("balance")) * 10))
+			balance.setdefault("entitlementHours", round2(num(balance.get("entitlement")) * 10))
+
+	migrations["annual_leave_hours"] = ANNUAL_SUBTYPE_MIGRATION
+	store.save(state)
+	return {"skipped": False, "migration": ANNUAL_SUBTYPE_MIGRATION,
+	        "annualTypeId": annual["id"], "shortTypeId": short["id"]}
 
 
 def migrate_calculation_basis() -> Dict[str, Any]:

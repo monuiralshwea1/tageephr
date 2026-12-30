@@ -1732,22 +1732,36 @@ def leave_create(ctx):
 	if overlap:
 		raise ApiError("يوجد طلب متداخل من %s إلى %s" % (overlap.get("fromDate"), overlap.get("toDate")))
 	portion = num(body.get("dayPortion"), 1) or 1
+	from_time = str(body.get("fromTime") or "").strip()
+	to_time = str(body.get("toTime") or "").strip()
 	days = engine.count_leave_days(s, frm, to, leave_type)
-	if frm == to and portion < 1:
-		days = portion
-	elif portion < 1:
-		days = round2(days * portion)
+	if str(leave_type.get("unitMode") or "").lower() in ("hours", "partial_hours", "time") and from_time and to_time:
+		hours, minutes = engine.leave_request_hours(s, emp, leave_type, frm, to, from_time, to_time)
+		days = round2(hours / engine.leave_type_hours_per_day(s, emp, leave_type)) if engine.leave_type_hours_per_day(s, emp, leave_type) else 0
+		if minutes <= 0:
+			raise ApiError("وقت البداية والنهاية غير صالح")
+	else:
+		if frm == to and portion < 1:
+			days = portion
+		elif portion < 1:
+			days = round2(days * portion)
+		hours, minutes = engine.leave_request_hours(s, emp, leave_type, frm, to)
 	if days <= 0:
 		raise ApiError("الفترة المحددة لا تحتوي أيام عمل (عطلة أسبوعية أو رسمية)")
 	if policy.get("maxRequestDays") and days > num(policy["maxRequestDays"]):
 		raise ApiError("الحد الأقصى للطلب الواحد %s يوم" % policy["maxRequestDays"])
-	available = engine.ensure_balance(s, emp["id"], leave_type["id"], engine.leave_year(frm))["balance"]
+	root_leave_type = engine.root_leave_type(s, leave_type)
+	available = engine.ensure_balance(s, emp["id"], root_leave_type.get("id") or leave_type["id"], engine.leave_year(frm))["balance"]
 	allow_negative = policy.get("allowNegativeBalance") is True or leave_type.get("allowNegative") is True
-	if num(leave_type.get("daysPerYear")) > 0 and not allow_negative and days > available + 0.0001:
-		raise ApiError("الرصيد المتاح %s يوم فقط، المطلوب %s يوم" % (round2(available), round2(days)))
+	hours_per_day = engine.leave_type_hours_per_day(s, emp, root_leave_type)
+	available_hours = round2(available * hours_per_day)
+	if num(root_leave_type.get("daysPerYear")) > 0 and not allow_negative and hours > available_hours + 0.0001:
+		raise ApiError("الرصيد المتاح %s ساعة (%s يومًا)، والمطلوب %s ساعة" % (round2(available_hours), round2(available), round2(hours)))
 	request = {
 		"id": uid("lr_"), "employeeId": emp["id"], "employeeName": emp.get("name"),
-		"leaveTypeId": leave_type["id"], "fromDate": frm, "toDate": to, "days": days, "dayPortion": portion,
+		"leaveTypeId": leave_type["id"], "rootLeaveTypeId": root_leave_type.get("id") or leave_type["id"],
+		"fromDate": frm, "toDate": to, "fromTime": from_time, "toTime": to_time,
+		"days": days, "deductedHours": hours, "deductedMinutes": minutes, "dayPortion": portion,
 		"reason": body.get("reason") or "", "status": "approved" if policy.get("requireApproval") is False else "pending",
 		"requestedBy": ctx.user.get("name"), "requestedById": ctx.user.get("id"), "createdAt": engine._now(),
 		"attachment": body.get("attachment") or "",
@@ -1763,6 +1777,106 @@ def leave_create(ctx):
 	ctx.audit("create", "leaves", "leaveRequests", request["id"], "طلب إجازة %s %s يوم" % (leave_type.get("name"), days))
 	_commit(ctx)
 	return {"data": request, "message": "تم اعتماد الإجازة مباشرة" if policy.get("requireApproval") is False else "تم إرسال طلب الإجازة للاعتماد"}
+
+
+@route("PUT", r"/leaves/requests/(?P<req_id>[^/]+)", permission=("leaves", "edit"))
+def leave_update_request(ctx, req_id):
+	"""تعديل طلب إجازة مع إعادة ربط الرصيد والحضور والتقارير بالبيانات الجديدة."""
+	state = ctx.state
+	request = next((r for r in state.get("leaveRequests") or [] if r.get("id") == req_id), None)
+	if not request:
+		raise ApiError("طلب الإجازة غير موجود", 404)
+	if request.get("status") == "cancelled":
+		raise ApiError("لا يمكن تعديل طلب ملغى؛ أنشئ طلبًا جديدًا")
+
+	body = ctx.body or {}
+	emp = engine.find_employee(state, body.get("employeeId") or request.get("employeeId"))
+	if not emp:
+		raise ApiError("الموظف غير موجود", 404)
+	ctx.scope_branch(emp.get("branchId"))
+	leave_type = next((t for t in state.get("leaveTypes") or [] if t.get("id") == (body.get("leaveTypeId") or request.get("leaveTypeId"))), None)
+	if not leave_type:
+		raise ApiError("نوع الإجازة غير موجود")
+	frm = date_only(body.get("fromDate") or request.get("fromDate"))
+	to = date_only(body.get("toDate") or request.get("fromDate") or request.get("toDate"))
+	if not frm or not to or to < frm:
+		raise ApiError("فترة الإجازة غير صحيحة")
+
+	for other in state.get("leaveRequests") or []:
+		if other.get("id") == req_id or other.get("employeeId") != emp["id"]:
+			continue
+		if other.get("status") not in ("approved", "pending"):
+			continue
+		if not (date_only(other.get("toDate") or other.get("fromDate")) < frm or date_only(other.get("fromDate")) > to):
+			raise ApiError("يوجد طلب متداخل من %s إلى %s" % (other.get("fromDate"), other.get("toDate")))
+
+	portion = num(body.get("dayPortion"), request.get("dayPortion") or 1) or 1
+	from_time = str(body.get("fromTime") or request.get("fromTime") or "").strip()
+	to_time = str(body.get("toTime") or request.get("toTime") or "").strip()
+	days = engine.count_leave_days(state, frm, to, leave_type)
+	if str(leave_type.get("unitMode") or "").lower() in ("hours", "partial_hours", "time") and from_time and to_time:
+		hours, minutes = engine.leave_request_hours(state, emp, leave_type, frm, to, from_time, to_time)
+		days = round2(hours / engine.leave_type_hours_per_day(state, emp, leave_type)) if engine.leave_type_hours_per_day(state, emp, leave_type) else 0
+	else:
+		if frm == to and portion < 1:
+			days = portion
+		elif portion < 1:
+			days = round2(days * portion)
+		hours, minutes = engine.leave_request_hours(state, emp, leave_type, frm, to)
+	if days <= 0:
+		raise ApiError("الفترة المحددة لا تحتوي أيام عمل")
+	root_leave_type = engine.root_leave_type(state, leave_type)
+	policy = state.get("leavePolicy") or {}
+	allow_negative = policy.get("allowNegativeBalance") is True or leave_type.get("allowNegative") is True
+	available = engine.ensure_balance(state, emp["id"], root_leave_type.get("id") or leave_type["id"], engine.leave_year(frm))["balance"]
+	work_hours = engine.leave_type_hours_per_day(state, emp, root_leave_type)
+	available_hours = round2(available * work_hours)
+	if num(root_leave_type.get("daysPerYear")) > 0 and not allow_negative and hours > available_hours + 0.0001:
+		raise ApiError("الرصيد المتاح %s ساعة (%s يومًا)، والمطلوب %s ساعة" % (round2(available_hours), round2(available), round2(hours)))
+
+	old_status = request.get("status")
+	was_approved = old_status == "approved"
+	if was_approved:
+		engine.cancel_leave_request(state, req_id, ctx.user)
+
+	policy = state.get("leavePolicy") or {}
+	if was_approved:
+		new_status = "approved"
+	elif old_status == "rejected":
+		new_status = "pending"
+	else:
+		new_status = "approved" if policy.get("requireApproval") is False else "pending"
+
+	request.update({
+		"employeeId": emp["id"], "employeeName": emp.get("name") or "",
+		"leaveTypeId": leave_type["id"], "rootLeaveTypeId": (engine.root_leave_type(state, leave_type).get("id") or leave_type["id"]),
+		"fromDate": frm, "toDate": to, "fromTime": from_time, "toTime": to_time,
+		"dayPortion": portion, "days": days, "deductedHours": hours, "deductedMinutes": minutes,
+		"reason": body.get("reason") or "", "status": new_status, "updatedAt": engine._now(), "updatedBy": ctx.user.get("name") or "",
+	})
+
+	if was_approved:
+		request["status"] = "pending"
+		engine.approve_leave_request(state, req_id, ctx.user)
+
+	ctx.audit("update", "leaves", "leaveRequests", req_id,
+	          "تعديل طلب إجازة %s إلى %s يوم وتحديث الرصيد والحضور" % (emp.get("name") or "", days))
+	_commit(ctx)
+	return {"data": request, "message": "تم تعديل الإجازة وتحديث الرصيد والحضور"}
+
+
+@route("DELETE", r"/leaves/requests/(?P<req_id>[^/]+)", permission=("leaves", "delete"))
+def leave_delete_request(ctx, req_id):
+	request = next((r for r in ctx.state.get("leaveRequests") or [] if r.get("id") == req_id), None)
+	if not request:
+		raise ApiError("طلب الإجازة غير موجود", 404)
+	if request.get("status") == "approved":
+		engine.cancel_leave_request(ctx.state, req_id, ctx.user)
+		request = next((r for r in ctx.state.get("leaveRequests") or [] if r.get("id") == req_id), None)
+	ctx.state["leaveRequests"] = [r for r in ctx.state.get("leaveRequests") or [] if r.get("id") != req_id]
+	ctx.audit("delete", "leaves", "leaveRequests", req_id, "حذف طلب إجازة وتحديث الرصيد والحضور")
+	_commit(ctx)
+	return {"ok": True, "message": "تم حذف الطلب وتحديث البيانات المرتبطة"}
 
 
 @route("PUT", r"/leaves/requests/(?P<req_id>[^/]+)/approve", permission=("leaves", "edit"))
@@ -1810,7 +1924,9 @@ def leave_balances(ctx):
 	for b in rows:
 		emp = employees.get(b.get("employeeId")) or {}
 		leave_type = types.get(b.get("leaveTypeId")) or {}
-		enriched.append({**b, "employeeName": emp.get("name"), "employeeNumber": emp.get("employeeNumber"),
+		# مصدر واحد ودقيق: نفس صيغة الواجهة تستخدم ensure_balance قبل إرجاع القيم.
+		snapshot = engine.ensure_balance(s, b.get("employeeId"), b.get("leaveTypeId"), year)
+		enriched.append({**snapshot, "employeeName": emp.get("name"), "employeeNumber": emp.get("employeeNumber"),
 		                 "leaveTypeName": leave_type.get("name"), "isPaid": leave_type.get("isPaid")})
 	return {"data": enriched, "year": year}
 
@@ -1837,24 +1953,66 @@ def leave_carry_over(ctx):
 
 @route("POST", r"/leaves/adjust", permission=("leaves", "edit"))
 def leave_adjust(ctx):
+	"""تسوية رصيد موظف أو عدة موظفين دفعة واحدة، أو كل الموظفين افتراضيًا."""
 	s = ctx.state
-	body = ctx.body
-	employee_id, leave_type_id = body.get("employeeId"), body.get("leaveTypeId")
-	if not employee_id or not leave_type_id:
-		raise ApiError("الموظف ونوع الإجازة مطلوبان")
+	body = ctx.body or {}
+	leave_type_id = body.get("leaveTypeId")
+	if not leave_type_id:
+		raise ApiError("نوع الإجازة مطلوب")
 	year = int(num(body.get("year")) or datetime.now().year)
-	balance = engine.ensure_balance(s, employee_id, leave_type_id, year)
-	value = num(body.get("days"))
-	balance["adjusted"] = round2(num(balance.get("adjusted")) + value)
-	balance["balance"] = round2(num(balance.get("balance")) + value)
-	balance["updatedAt"] = engine._now()
-	s.setdefault("leaveLedger", []).append({
-		"id": uid("ll_"), "employeeId": employee_id, "leaveTypeId": leave_type_id, "year": year,
-		"date": today_iso(), "type": "adjustment", "days": value,
-		"notes": body.get("reason") or "تسوية يدوية", "createdBy": ctx.user.get("name"), "createdAt": engine._now()})
-	ctx.audit("adjust", "leaves", "leaveBalances", balance["id"], "تسوية رصيد %s يوم" % value)
+	value = round2(num(body.get("days")))
+	if value == 0:
+		raise ApiError("عدد أيام التسوية لا يمكن أن يكون صفرًا")
+
+	employee_ids = body.get("employeeIds")
+	if isinstance(employee_ids, str):
+		employee_ids = [x.strip() for x in employee_ids.split(",") if x.strip()] if employee_ids.strip() else []
+	if not isinstance(employee_ids, list):
+		employee_ids = []
+	employee_ids = [str(x).strip() for x in employee_ids if str(x).strip()]
+
+	if body.get("allEmployees") is True or (not employee_ids and not body.get("employeeId")):
+		selected = [e for e in (s.get("employees") or []) if e.get("status") != "terminated"]
+	else:
+		ids = set(employee_ids)
+		if body.get("employeeId"):
+			ids.add(str(body.get("employeeId")))
+		selected = [e for e in (s.get("employees") or []) if e.get("id") in ids]
+
+	if not selected:
+		raise ApiError("لم يتم اختيار موظفين صالحين للتسوية")
+
+	policy = s.get("leavePolicy") or {}
+	allow_negative = policy.get("allowNegativeBalance") is True
+	max_negative = abs(num(policy.get("maxNegativeDays"), 0))
+	# التحقق من كل الموظفين أولًا؛ لا تُسجل تسوية جزئية إذا كان أحدهم مخالفًا للرصيد.
+	planned = []
+	for emp in selected:
+		ctx.scope_branch(emp.get("branchId"))
+		balance = engine.ensure_balance(s, emp["id"], leave_type_id, year)
+		new_balance = round2(num(balance.get("balance")) + value)
+		if value < 0 and not allow_negative and new_balance < 0:
+			raise ApiError("الرصيد لا يسمح بالسالب للموظف: %s" % (emp.get("name") or emp.get("employeeNumber") or emp["id"]))
+		if value < 0 and allow_negative and max_negative > 0 and new_balance < -max_negative:
+			raise ApiError("تجاوز حد الرصيد السالب للموظف: %s" % (emp.get("name") or emp.get("employeeNumber") or emp["id"]))
+		planned.append((emp, balance, new_balance))
+
+	adjusted = []
+	for emp, balance, new_balance in planned:
+		balance["adjusted"] = round2(num(balance.get("adjusted")) + value)
+		balance["balance"] = new_balance
+		balance["updatedAt"] = engine._now()
+		s.setdefault("leaveLedger", []).append({
+			"id": uid("ll_"), "employeeId": emp["id"], "leaveTypeId": leave_type_id, "year": year,
+			"date": today_iso(), "type": "adjustment", "days": value,
+			"notes": body.get("reason") or "تسوية يدوية", "createdBy": ctx.user.get("name") or "", "createdAt": engine._now()})
+		adjusted.append({**balance, "employeeName": emp.get("name") or "", "employeeId": emp["id"]})
+
+	ctx.audit("adjust", "leaves", "leaveBalances", "",
+	          "تسوية رصيد %s يوم لـ %s موظف/موظفين" % (value, len(adjusted)))
 	_commit(ctx)
-	return {"data": balance, "message": "تم تعديل الرصيد"}
+	return {"data": adjusted, "count": len(adjusted),
+	        "message": "تم تسوية أرصدة %s موظف بنجاح" % len(adjusted)}
 
 
 # ═════════ الرواتب ═════════
@@ -1907,6 +2065,53 @@ def payroll_settings_save(ctx):
 	        "recalculated": recalculated, "message": "تم حفظ إعدادات الرواتب وتحديث %s كشفًا مرتبطًا" % recalculated}
 
 
+def _normalize_period_settings(raw):
+	if not isinstance(raw, dict):
+		return {}
+	bool_keys = {"earlyDeductionEnabled", "missingPunchDeductionEnabled", "unpaidLeaveDeduction",
+	             "overtimeEnabled", "overtimeCountEarlyArrival", "overtimeCountLateDeparture"}
+	select_allowed = {
+		"lateDeductionMode": {"none", "per_minute", "per_hour_block"},
+		"dailyWageBasis": {"monthly_30", "working_days"},
+	}
+	allowed = {
+		"periodPunchWeightEntry", "periodPunchWeightExit", "periodConfirmWeight",
+		"gracePeriodMinutes", "earlyDepartureGraceMinutes", "lateAbsenceMinutes", "absentDeductionDays",
+		"workMinutesPerDay", "lateDeductionMinimumMinutes", "lateDeductionMultiplier",
+		"halfDayDeductionFactor", "missingPunchDeductionFactor",
+		"overtimeEnabled", "overtimeCountEarlyArrival", "overtimeCountLateDeparture",
+		"overtimeMinMinutes", "overtimeMultiplier", "overtimeHolidayMultiplier",
+		"earlyDeductionEnabled", "missingPunchDeductionEnabled", "unpaidLeaveDeduction",
+		"lateDeductionMode", "dailyWageBasis",
+	}
+	out = {}
+	for key in allowed:
+		if key not in raw or raw.get(key) in (None, ""):
+			continue
+		if key in bool_keys:
+			value = raw.get(key)
+			if isinstance(value, str):
+				value = value.strip().lower() in ("1", "true", "on", "yes", "نعم", "مفعل")
+			out[key] = bool(value)
+			continue
+		if key in select_allowed:
+			value = str(raw.get(key) or "").strip()
+			if value not in select_allowed[key]:
+				raise ApiError("قيمة غير صالحة لإعداد الفترة: %s" % key)
+			out[key] = value
+			continue
+		value = num(raw.get(key))
+		if value < 0:
+			raise ApiError("قيمة إعداد الفترة لا يمكن أن تكون سالبة: %s" % key)
+		out[key] = value
+	if num(out.get("workMinutesPerDay"), 480) <= 0:
+		raise ApiError("دقائق العمل اليومية في الفترة يجب أن تكون أكبر من صفر")
+	weights = [num(out.get("periodPunchWeightEntry"), 38), num(out.get("periodPunchWeightExit"), 38), num(out.get("periodConfirmWeight"), 24)]
+	if sum(weights) <= 0:
+		raise ApiError("أوزان بصمات الفترة يجب أن يكون مجموعها أكبر من صفر")
+	return out
+
+
 @route("POST", r"/payroll/periods", permission=("payroll", "add"))
 def payroll_create_period(ctx):
 	s = ctx.state
@@ -1918,13 +2123,50 @@ def payroll_create_period(ctx):
 		raise ApiError("نطاق الفترة غير صحيح")
 	if any(num(p.get("month")) == month and num(p.get("year")) == year for p in s.get("payrollPeriods") or []):
 		raise ApiError("توجد فترة رواتب لهذا الشهر بالفعل")
+	settings_mode = str(body.get("periodSettingsMode") or "system").lower()
+	if settings_mode not in ("system", "custom"):
+		raise ApiError("طريقة إعدادات الفترة غير صالحة")
+	period_settings = body.get("periodSettings") if isinstance(body.get("periodSettings"), dict) else {}
+	period_settings = {} if settings_mode == "system" else _normalize_period_settings(period_settings)
 	period = {"id": uid("pp_"), "name": body.get("name") or "رواتب %s/%s" % (month, year),
 	          "month": month, "year": year, "fromDate": range_["from"], "toDate": range_["to"],
-	          "status": "open", "createdBy": ctx.user.get("name"), "createdAt": engine._now()}
+	          "status": "open", "periodSettingsMode": settings_mode, "periodSettings": period_settings,
+	          "createdBy": ctx.user.get("name"), "createdAt": engine._now()}
 	s.setdefault("payrollPeriods", []).append(period)
 	ctx.audit("create", "payroll", "payrollPeriods", period["id"], "إنشاء فترة %s" % period["name"])
 	_commit(ctx)
 	return {"data": period, "message": "تم إنشاء فترة الرواتب"}
+
+
+@route("PUT", r"/payroll/periods/(?P<period_id>[^/]+)", permission=("payroll", "edit"))
+def payroll_update_period(ctx, period_id):
+	period = next((p for p in ctx.state.get("payrollPeriods") or [] if p.get("id") == period_id), None)
+	if not period:
+		raise ApiError("الفترة غير موجودة", 404)
+	if period.get("status") == "closed":
+		raise ApiError("لا يمكن تعديل فترة رواتب مغلقة")
+	body = ctx.body or {}
+	if body.get("name") is not None:
+		period["name"] = str(body.get("name") or "").strip()
+	if body.get("fromDate") is not None:
+		period["fromDate"] = date_only(body.get("fromDate"))
+	if body.get("toDate") is not None:
+		period["toDate"] = date_only(body.get("toDate"))
+	if period.get("fromDate") and period.get("toDate") and period["toDate"] < period["fromDate"]:
+		raise ApiError("نطاق الفترة غير صحيح")
+	mode = str(body.get("periodSettingsMode") or period.get("periodSettingsMode") or "system").lower()
+	if mode not in ("system", "custom"):
+		raise ApiError("طريقة إعدادات الفترة غير صالحة")
+	period["periodSettingsMode"] = mode
+	if mode == "system":
+		period["periodSettings"] = {}
+	elif isinstance(body.get("periodSettings"), dict):
+		period["periodSettings"] = _normalize_period_settings(body["periodSettings"])
+	recalculated = engine.reapply_open_payroll_settings(ctx.state)
+	ctx.audit("update", "payroll", "payrollPeriods", period_id, "تعديل إعدادات فترة الرواتب")
+	_commit(ctx)
+	return {"data": period, "recalculated": recalculated,
+	        "message": "تم حفظ إعدادات الفترة وتطبيقها على المعالجة والكشوف (%s كشف)" % recalculated}
 
 
 @route("POST", r"/payroll/periods/(?P<period_id>[^/]+)/close", permission=("payroll", "edit"))
@@ -3827,6 +4069,10 @@ def settings_save(ctx):
 	for save_scope in save_scopes:
 		ctx.require_permission("settings", "edit", save_scope)
 	s["settings"] = {**(s.get("settings") or {}), **(payload or {})}
+	if isinstance(payload, dict) and isinstance(payload.get("selfServiceCustomization"), dict):
+		base_custom = {**DEFAULT_SETTINGS["selfServiceCustomization"], **((s.get("settings") or {}).get("selfServiceCustomization") or {})}
+		base_custom.update(payload["selfServiceCustomization"])
+		s["settings"]["selfServiceCustomization"] = base_custom
 	if isinstance(payload, dict) and isinstance(payload.get("notifications"), dict):
 		s["settings"]["notifications"] = {**((s.get("settings") or {}).get("notifications") or {}), **payload["notifications"]}
 	if isinstance(body.get("payrollSettings"), dict):
@@ -4205,7 +4451,7 @@ def collection_create(ctx, name):
 		raise ApiError("لا يمكن الإضافة لهذه المجموعة")
 	container.append(payload)
 	_financial_collection_hook(ctx, name, payload)
-	if name == "employees":
+	if name in ("employees", "workShifts"):
 		engine.reapply_open_payroll_settings(ctx.state)
 	ctx.audit("create", module, name, payload["id"], "إضافة سجل %s" % name)
 	_commit(ctx)
@@ -4243,8 +4489,16 @@ def collection_update(ctx, name, record_id):
 	payload["id"] = record_id
 	payload["updatedAt"] = engine._now()
 	_validate_record(ctx.state, name, payload, record_id)
+	if name == "payrollPeriods":
+		if record.get("status") == "closed":
+			raise ApiError("لا يمكن تعديل فترة رواتب مغلقة")
+		mode = str(payload.get("periodSettingsMode") or record.get("periodSettingsMode") or "system").lower()
+		if mode not in ("system", "custom"):
+			raise ApiError("طريقة إعدادات الفترة غير صالحة")
+		payload["periodSettingsMode"] = mode
+		payload["periodSettings"] = {} if mode == "system" else _normalize_period_settings(payload.get("periodSettings"))
 	record.update(payload)
-	if name == "employees":
+	if name in ("employees", "payrollPeriods", "workShifts"):
 		engine.reapply_open_payroll_settings(ctx.state)
 	ctx.audit("update", module, name, record_id, "تعديل سجل %s" % name)
 	_commit(ctx)
@@ -4291,6 +4545,8 @@ def collection_delete(ctx, name, record_id):
 		raise ApiError("السجل غير موجود", 404)
 	if name == "archiveItems" and record.get("storedName"):
 		files.delete_archive_file(record.get("storedName"))
+	if name == "workShifts":
+		engine.reapply_open_payroll_settings(ctx.state)
 	ctx.audit("delete", module, name, record_id, "حذف سجل %s" % name)
 	_commit(ctx)
 	return {"ok": True, "message": "تم الحذف"}
@@ -4319,6 +4575,28 @@ def _normalize_record(name, payload, existing=None):
 		# [إضافة 2026-12-22] تنظيف الصلاحيات ودعم تبويبات إدارة الحسابات والصلاحيات المتعددة
 		copy_payload["permissions"] = normalize_user_permissions(copy_payload.get("permissions"))
 		copy_payload.setdefault("active", True)
+	if name == "workShifts":
+		periods = copy_payload.get("periods")
+		if isinstance(periods, list):
+			normalized_periods = []
+			for raw_period in periods:
+				if not isinstance(raw_period, dict):
+					continue
+				period_row = copy.deepcopy(raw_period)
+				mode = str(period_row.get("periodSettingsMode") or (existing and "system") or "system").strip().lower()
+				# عند اختفاء الحقل في تحديث جزئي نعتمد الوضع النظامي الافتراضي
+				if mode not in ("system", "custom"):
+					raise ApiError("طريقة إعدادات فترة الدوام غير صالحة")
+				period_row["periodSettingsMode"] = mode
+				if mode == "system":
+					period_row["periodSettings"] = {}
+				else:
+					try:
+						period_row["periodSettings"] = _normalize_period_settings(period_row.get("periodSettings"))
+					except ApiError as exc:
+						raise ApiError("فترة الدوام «%s»: %s" % (period_row.get("name") or "فترة", exc.message))
+				normalized_periods.append(period_row)
+			copy_payload["periods"] = normalized_periods
 	if name == "employees":
 		for key in ("baseSalary", "wage", "leaveBalance", "gosiBase"):
 			if copy_payload.get(key) not in (None, ""):

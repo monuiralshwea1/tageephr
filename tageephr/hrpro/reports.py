@@ -6,7 +6,7 @@ from datetime import datetime
 
 from .engine import (LEAVE_STATUS_LABELS, attach_shift_periods, attendance_for, attendance_summary_for_employee,
                      employee_calculation_basis, employee_payroll_settings, employee_total_salary,
-                     employee_wage_summary, late_deduction_amount, payroll_rates, period_slots,
+                     ensure_balance, employee_wage_summary, late_deduction_amount, payroll_rates, period_slots,
                      punch_minutes_index, shift_periods)
 from .utils import date_only, month_range, num, round2, today_iso, working_dates
 
@@ -107,13 +107,20 @@ COLUMNS = {
 	"leave_balances": [column("employeeNumber", "الرقم"), column("employeeName", "الموظف"), column("departmentName", "القسم"),
 	                   column("leaveType", "نوع الإجازة"), column("entitlement", "الاستحقاق", "number"),
 	                   column("accrued", "المستحق المتراكم", "number"), column("carried", "المرحّل", "number"),
-	                   column("used", "المستخدم", "number"), column("converted", "محوّل من التأخير", "number"),
-	                   column("balance", "الرصيد المتبقي", "number")],
+	                   column("adjusted", "التسويات", "number"), column("used", "المستخدم", "number"),
+	                   column("converted", "محوّل من التأخير", "number"),
+	                   column("entitlementHours", "الرصيد بالساعات", "number"),
+	                   column("usedHours", "المستهلك بالساعات", "number"),
+	                   column("balanceHours", "المتبقي بالساعات", "number"),
+	                   column("balance", "الرصيد المتبقي بالأيام", "number")],
 	"leave_requests": [column("employeeNumber", "الرقم"), column("employeeName", "الموظف"), column("leaveType", "نوع الإجازة"),
 	                   column("fromDate", "من", "date"), column("toDate", "إلى", "date"), column("days", "الأيام", "number"),
+	                   column("deductedHours", "الساعات المستهلكة", "number"), column("deductedMinutes", "الدقائق المستهلكة", "number"),
+	                   column("fromTime", "من وقت"), column("toTime", "إلى وقت"),
 	                   column("statusLabel", "الحالة"), column("approvedBy", "اعتُمد بواسطة"), column("reason", "السبب")],
 	"leave_liability": [column("employeeName", "الموظف"), column("leaveType", "نوع الإجازة"),
-	                    column("balance", "الرصيد المتبقي", "number"), column("dailyWage", "الأجر اليومي", "money"),
+	                    column("balance", "الرصيد المتبقي بالأيام", "number"),
+	                    column("balanceHours", "الرصيد المتبقي بالساعات", "number"), column("dailyWage", "الأجر اليومي", "money"),
 	                    column("liability", "الالتزام المالي", "money")],
 	"late_conversions": [column("year", "السنة"), column("monthName", "الشهر"), column("employeeName", "الموظف"),
 	                     column("lateMinutes", "دقائق التأخير", "number"), column("convertedMinutes", "الدقائق المحوّلة", "number"),
@@ -607,13 +614,23 @@ def run_report(state, report_id, filters=None, columns=None):
 			if num(bal.get("year")) != year or not keep(bal.get("employeeId")):
 				continue
 			emp = employees.get(bal.get("employeeId")) or {}
+			# توحيد الرصيد مع واجهة الأرصدة: إعادة حساب الصيغة نفسها لكل صف قبل عرضه.
+			snapshot = ensure_balance(state, bal.get("employeeId"), bal.get("leaveTypeId"), year)
 			rows.append({
 				"employeeNumber": emp.get("employeeNumber") or "", "employeeName": emp.get("name") or "",
 				"departmentName": (departments.get(emp.get("departmentId")) or {}).get("name") or "",
-				"leaveType": (leave_types.get(bal.get("leaveTypeId")) or {}).get("name") or "",
-				"entitlement": round2(bal.get("entitlement")), "accrued": round2(bal.get("accrued")),
-				"carried": round2(bal.get("carried")), "used": round2(bal.get("used")),
-				"converted": round2(bal.get("converted")), "balance": round2(bal.get("balance")),
+				"leaveType": (leave_types.get(snapshot.get("leaveTypeId") or bal.get("leaveTypeId")) or {}).get("name") or "",
+				# توحيد عرض التقرير مع واجهة الأرصدة: يوم واحد بعشري واحد.
+				"entitlement": round((float(num(snapshot.get("entitlement")))) + 1e-9, 1),
+				"accrued": round((float(num(snapshot.get("accrued")))) + 1e-9, 1),
+				"carried": round((float(num(snapshot.get("carried")))) + 1e-9, 1),
+				"adjusted": round((float(num(snapshot.get("adjusted")))) + 1e-9, 1),
+				"used": round((float(num(snapshot.get("used")))) + 1e-9, 1),
+				"converted": round((float(num(snapshot.get("converted")))) + 1e-9, 1),
+				"entitlementHours": round((float(num(snapshot.get("entitlementHours")))) + 1e-9, 2),
+				"usedHours": round((float(num(snapshot.get("usedHours")))) + 1e-9, 2),
+				"balanceHours": round((float(num(snapshot.get("balanceHours")))) + 1e-9, 2),
+				"balance": round((float(num(snapshot.get("balance")))) + 1e-9, 1),
 			})
 
 	elif report_id == "leave_requests":
@@ -628,6 +645,9 @@ def run_report(state, report_id, filters=None, columns=None):
 				"employeeNumber": emp.get("employeeNumber") or "", "employeeName": req.get("employeeName") or emp.get("name") or "",
 				"leaveType": (leave_types.get(req.get("leaveTypeId")) or {}).get("name") or "",
 				"fromDate": req.get("fromDate"), "toDate": req.get("toDate"), "days": round2(req.get("days")),
+				"deductedHours": round((float(num(req.get("deductedHours")))) + 1e-9, 2),
+				"deductedMinutes": round((float(num(req.get("deductedMinutes")))) + 1e-9, 2),
+				"fromTime": req.get("fromTime") or "", "toTime": req.get("toTime") or "",
 				"statusLabel": LEAVE_REQUEST_STATUS.get(req.get("status"), req.get("status") or ""),
 				"approvedBy": req.get("approvedBy") or "", "reason": req.get("reason") or "",
 			})
@@ -639,10 +659,13 @@ def run_report(state, report_id, filters=None, columns=None):
 			emp = employees.get(bal.get("employeeId")) or {}
 			# [تعديل 2026-12-28] الالتزام المالي بالإجازات بالأجر اليومي الفعّال (حسب طريقة الاحتساب والإعدادات)
 			day_wage, _minute, _hour = payroll_rates(state, emp, day=to)
+			snapshot = ensure_balance(state, bal.get("employeeId"), bal.get("leaveTypeId"), num(bal.get("year")))
+			balance_hours = round((float(num(snapshot.get("balanceHours"), num(snapshot.get("balance")) * num(snapshot.get("hoursPerDay"), 0)))) + 1e-9, 2)
 			rows.append({
 				"employeeName": emp.get("name") or "", "leaveType": (leave_types.get(bal.get("leaveTypeId")) or {}).get("name") or "",
-				"balance": round2(bal.get("balance")), "dailyWage": round2(day_wage),
-				"liability": round2(num(bal.get("balance")) * day_wage),
+				"balance": round2(snapshot.get("balance")), "balanceHours": balance_hours,
+				"dailyWage": round2(day_wage),
+				"liability": round2(num(snapshot.get("balance")) * day_wage),
 			})
 
 	elif report_id == "late_conversions":

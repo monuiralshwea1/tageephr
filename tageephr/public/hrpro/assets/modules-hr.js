@@ -1233,7 +1233,7 @@
                                 { key: 'groupName', label: 'مجموعة الدوام', render: s => s.groupName ? h(s.groupName) : '<span class="muted">—</span>' },
                                 {
                                     key: 'periods', label: 'الفترات', render: s => (s.periods || []).length
-                                        ? `<div class="pill-list">${s.periods.map(p => `<span class="badge">${h(p.name || 'فترة')}: ${h(p.startTime)} - ${h(p.endTime)}${p.exitEndTime ? ' (خروج حتى ' + h(p.exitEndTime) + ')' : ''}${p.confirmRequired === false ? ' (بدون تأكيد)' : ''}</span>`).join('')}</div>`
+                                        ? `<div class="pill-list">${s.periods.map(p => `<span class="badge">${h(p.name || 'فترة')}: ${h(p.startTime)} - ${h(p.endTime)}${p.exitEndTime ? ' (خروج حتى ' + h(p.exitEndTime) + ')' : ''}${p.confirmRequired === false ? ' (بدون تأكيد)' : ''}${p.periodSettingsMode === 'custom' ? ' (إعدادات مخصصة)' : ''}</span>`).join('')}</div>`
                                         : '<span class="muted">—</span>'
                                 },
                                 { key: 'required', label: 'الساعات المطلوبة', align: 'left', render: s => {
@@ -1393,8 +1393,71 @@
             { id: 'p1', name: 'الفترة الصباحية', startTime: '07:30', entryEndTime: '08:30', lateAllowedUntil: '11:00', exitStartTime: '12:55', endTime: '13:30' },
             { id: 'p2', name: 'الفترة المسائية', startTime: '14:50', entryEndTime: '15:30', lateAllowedUntil: '17:00', exitStartTime: '21:00', endTime: '23:00' }
         ]));
+        // تخصيص إعدادات الدوام لكل فترة على حدة (الافتراضي: حسب إعدادات النظام)
+        const shiftPsMeta = [
+            { key: 'periodPunchWeightEntry', label: 'وزن بصمة الدخول %', type: 'number', step: '1' },
+            { key: 'periodPunchWeightExit', label: 'وزن بصمة الخروج %', type: 'number', step: '1' },
+            { key: 'periodConfirmWeight', label: 'وزن بصمة التأكيد %', type: 'number', step: '1' },
+            { key: 'absentDeductionDays', label: 'أيام خصم الغياب', type: 'number', step: '0.5' },
+            { key: 'workMinutesPerDay', label: 'دقائق العمل اليومية', type: 'number', step: '1' },
+            { key: 'dailyWageBasis', label: 'أساس الأجر اليومي', type: 'select', options: [{ value: 'monthly_30', label: 'الراتب ÷ 30' }, { value: 'working_days', label: 'الراتب ÷ أيام العمل' }] },
+            { key: 'lateDeductionMode', label: 'طريقة خصم التأخير', type: 'select', options: [{ value: 'none', label: 'بدون خصم' }, { value: 'per_minute', label: 'بالدقيقة' }, { value: 'per_hour_block', label: 'لكل ساعة أو جزء منها' }] },
+            { key: 'lateDeductionMinimumMinutes', label: 'حد بدء خصم التأخير (دقيقة)', type: 'number', step: '1' },
+            { key: 'lateDeductionMultiplier', label: 'معامل خصم التأخير', type: 'number', step: '0.1' },
+            { key: 'earlyDeductionEnabled', label: 'خصم الانصراف المبكر', type: 'checkbox' },
+            { key: 'halfDayDeductionFactor', label: 'معامل خصم نصف اليوم', type: 'number', step: '0.05' },
+            { key: 'missingPunchDeductionEnabled', label: 'خصم البصمة الناقصة', type: 'checkbox' },
+            { key: 'missingPunchDeductionFactor', label: 'معامل خصم البصمة الناقصة', type: 'number', step: '0.5' },
+            { key: 'unpaidLeaveDeduction', label: 'خصم الإجازة غير المدفوعة', type: 'checkbox' },
+            { key: 'overtimeEnabled', label: 'احتساب الوقت الإضافي', type: 'checkbox' },
+            { key: 'overtimeCountEarlyArrival', label: 'احتساب الحضور المبكر إضافيًا', type: 'checkbox' },
+            { key: 'overtimeCountLateDeparture', label: 'احتساب الانصراف المتأخر إضافيًا', type: 'checkbox' },
+            { key: 'overtimeMinMinutes', label: 'أقل مدة للوقت الإضافي (دقيقة)', type: 'number', step: '1' },
+            { key: 'overtimeMultiplier', label: 'معامل الوقت الإضافي', type: 'number', step: '0.1' },
+            { key: 'overtimeHolidayMultiplier', label: 'معامل الإضافي في العطلات', type: 'number', step: '0.1' }
+        ];
+        const shiftPsDefaults = () => {
+            const ps = A.state.data.payrollSettings || {};
+            const s = A.state.data.settings || {};
+            return {
+                periodPunchWeightEntry: ps.periodPunchWeightEntry ?? 38,
+                periodPunchWeightExit: ps.periodPunchWeightExit ?? 38,
+                periodConfirmWeight: ps.periodConfirmWeight ?? 24,
+                absentDeductionDays: ps.absenceDeductionDays ?? s.absentDeductionDays ?? 1,
+                workMinutesPerDay: ps.workMinutesPerDay ?? 480,
+                dailyWageBasis: ps.dailyWageBasis || 'monthly_30',
+                lateDeductionMode: ps.lateDeductionMode || 'per_minute',
+                lateDeductionMinimumMinutes: ps.lateDeductionMinimumMinutes ?? 1,
+                lateDeductionMultiplier: ps.lateDeductionMultiplier ?? 1,
+                earlyDeductionEnabled: ps.earlyDeductionEnabled !== false,
+                halfDayDeductionFactor: ps.halfDayDeductionFactor ?? 0.5,
+                missingPunchDeductionEnabled: ps.missingPunchDeductionEnabled !== false,
+                missingPunchDeductionFactor: ps.missingPunchDeductionFactor ?? 1,
+                unpaidLeaveDeduction: ps.unpaidLeaveDeduction !== false,
+                overtimeEnabled: ps.overtimeEnabled !== false,
+                overtimeCountEarlyArrival: !!ps.overtimeCountEarlyArrival,
+                overtimeCountLateDeparture: ps.overtimeCountLateDeparture !== false,
+                overtimeMinMinutes: ps.overtimeMinMinutes ?? 15,
+                overtimeMultiplier: ps.overtimeMultiplier ?? 1.5,
+                overtimeHolidayMultiplier: ps.overtimeHolidayMultiplier ?? 2
+            };
+        };
+        const shiftPsFieldHtml = (meta, values) => {
+            const val = values[meta.key];
+            if (meta.type === 'checkbox') {
+                return `<div class="field"><label>${meta.label}</label><label class="period-confirm" style="padding-bottom:0;height:36px"><input type="checkbox" data-ps="${meta.key}" ${val ? 'checked' : ''}><span>مفعّل</span></label></div>`;
+            }
+            if (meta.type === 'select') {
+                return `<div class="field"><label>${meta.label}</label><select data-ps="${meta.key}">${meta.options.map(o => `<option value="${h(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select></div>`;
+            }
+            return `<div class="field"><label>${meta.label}</label><input type="number" min="0" step="${meta.step || '1'}" data-ps="${meta.key}" value="${val === undefined || val === null ? '' : h(val)}"></div>`;
+        };
         const optNum = p => (p === undefined || p === null ? '' : h(p));
-        const rowHtml = (p, index) => `
+        const rowHtml = (p, index) => {
+            const mode = p.periodSettingsMode === 'custom' ? 'custom' : 'system';
+            const savedPs = mode === 'custom' && p.periodSettings && typeof p.periodSettings === 'object' ? p.periodSettings : {};
+            const psValues = { ...shiftPsDefaults(), ...savedPs };
+            return `
             <div class="period-card" data-period="${index}">
                 <div class="period-card-head">
                     <div class="field"><label>اسم الفترة</label><input data-pname value="${h(p.name || '')}" placeholder="الفترة الصباحية"></div>
@@ -1419,7 +1482,21 @@
                     <div class="field"><label>سماح الخروج (دقيقة)</label><input type="number" min="0" data-pearly value="${optNum(p.earlyGraceMinutes)}" placeholder="افتراضي"></div>
                     <div class="field"><label>حد الغياب (دقيقة تأخير)</label><input type="number" min="0" data-pabsence value="${optNum(p.absenceAfterMinutes)}" placeholder="معطّل"></div>
                 </div>
+                <div style="border-top:1px dashed var(--line);margin-top:10px;padding-top:10px">
+                    <div class="period-grid">
+                        <div class="field" style="grid-column:1/-1;max-width:360px"><label>إعدادات الدوام في الفترة</label>
+                            <select data-psmode>
+                                <option value="system" ${mode === 'system' ? 'selected' : ''}>حسب إعدادات النظام (افتراضي)</option>
+                                <option value="custom" ${mode === 'custom' ? 'selected' : ''}>تخصيص هذه الفترة</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="period-grid" data-psbox style="${mode === 'custom' ? '' : 'display:none'}">
+                        ${shiftPsMeta.map(meta => shiftPsFieldHtml(meta, psValues)).join('')}
+                    </div>
+                </div>
             </div>`;
+        };
         const modal = A.rawModal({
             title: shift ? 'تعديل دوام' : 'دوام جديد',
             size: 'lg',
@@ -1430,7 +1507,7 @@
                    <div class="section-title">فترات الدوام</div>
                    <div id="periodsBox">${periods.map(rowHtml).join('')}</div>
                    <button type="button" class="btn btn-sm" id="addPeriod">${A.icon('plus')} إضافة فترة</button>
-                   <div class="alert mt">${A.icon('clock')}<div>بداية الدخول: أول وقت تُقبل فيه بصمة الحضور. نهاية بصمة الدخول: آخر وقت يُعدّ الدخول بعده متأخرًا. نهاية التأخير المسموح به: أقصى وقت يُقبل فيه الدخول المتأخر، وتُحتسب دقائق التأخير من نهاية بصمة الدخول حتى هذه النهاية. سماح التأخير بعد نهاية التأخير المسموح به: دقائق إضافية تُقبل بعدها؛ وبعد انتهائها يُعدّ الموظف غائبًا عن الفترة ويُطبّق خصم الغياب حسب نسبة الفترة. بداية/نهاية بصمة التأكيد: نافذة البصمة التي تُثبت أن الموظف حاضر في الفترة؛ وزن بصمة التأكيد لا يُحتسب إذا لم تُسجَّل داخل النافذة أو بعد نهاية بصمتها بمقدار «سماح نهاية بصمة التأكيد»، وينقص بتناسب التأخر داخل السماح. بداية/نهاية نافذة بصمة الخروج: المدة التي تُقبل فيها بصمة الانصراف، وقد تمتد بعد منتصف الليل (مثال: 21:00 حتى 04:50). نهاية الدوام: وقت انتهاء العمل المحتسب، ويُقاس عليه الانصراف المبكر وساعات العمل المطلوبة — فلا تضع فيه نهاية نافذة الخروج وإلا صار كل من ينصرف في موعده منصرفًا مبكرًا. أوزان بصمات الفترة (دخول/خروج/تأكيد) تُضبط من إعدادات الرواتب → التأخير والغياب. ترك الحقول فارغًا يستخدم الإعداد العام. إعدادات تأكيد الحضور لكل موظف تُضبط من ملف الموظف.</div></div>`,
+                   <div class="alert mt">${A.icon('clock')}<div>بداية الدخول: أول وقت تُقبل فيه بصمة الحضور. نهاية بصمة الدخول: آخر وقت يُعدّ الدخول بعده متأخرًا. نهاية التأخير المسموح به: أقصى وقت يُقبل فيه الدخول المتأخر، وتُحتسب دقائق التأخير من نهاية بصمة الدخول حتى هذه النهاية. سماح التأخير بعد نهاية التأخير المسموح به: دقائق إضافية تُقبل بعدها؛ وبعد انتهائها يُعدّ الموظف غائبًا عن الفترة ويُطبّق خصم الغياب حسب نسبة الفترة. بداية/نهاية بصمة التأكيد: نافذة البصمة التي تُثبت أن الموظف حاضر في الفترة؛ وزن بصمة التأكيد لا يُحتسب إذا لم تُسجَّل داخل النافذة أو بعد نهاية بصمتها بمقدار «سماح نهاية بصمة التأكيد»، وينقص بتناسب التأخر داخل السماح. بداية/نهاية نافذة بصمة الخروج: المدة التي تُقبل فيها بصمة الانصراف، وقد تمتد بعد منتصف الليل (مثال: 21:00 حتى 04:50). نهاية الدوام: وقت انتهاء العمل المحتسب، ويُقاس عليه الانصراف المبكر وساعات العمل المطلوبة — فلا تضع فيه نهاية نافذة الخروج وإلا صار كل من ينصرف في موعده منصرفًا مبكرًا. لكل فترة قسم «إعدادات الدوام في الفترة»: الافتراضي «حسب إعدادات النظام»، ويمكن اختيار «تخصيص هذه الفترة» لضبط أوزان بصمات الفترة (دخول/خروج/تأكيد) وقواعد التأخير والغياب والخصومات والوقت الإضافي لهذه الفترة وحدها. ترك الحقول فارغة يستخدم الإعداد العام. إعدادات تأكيد الحضور لكل موظف تُضبط من ملف الموظف.</div></div>`,
             footer: `<button class="btn btn-primary" id="saveShift">حفظ الدوام</button><button class="btn" data-close>إلغاء</button>`
         });
         const box = modal.querySelector('#periodsBox');
@@ -1444,14 +1521,45 @@
             if (!check || !grid) return;
             check.onchange = () => { grid.style.display = check.checked ? '' : 'none'; };
         });
+        // إظهار/إخفاء حقول التخصيص حسب الوضع المختار لكل فترة
+        const bindPeriodSettings = () => box.querySelectorAll('[data-period]').forEach(card => {
+            const modeSel = card.querySelector('[data-psmode]');
+            const psBox = card.querySelector('[data-psbox]');
+            if (!modeSel || !psBox) return;
+            const sync = () => {
+                const custom = modeSel.value === 'custom';
+                psBox.style.display = custom ? '' : 'none';
+                psBox.querySelectorAll('[data-ps]').forEach(el => { el.disabled = !custom; });
+            };
+            modeSel.onchange = sync;
+            sync();
+        });
+        const collectPeriodSettings = row => {
+            const modeSel = row.querySelector('[data-psmode]');
+            const mode = modeSel && modeSel.value === 'custom' ? 'custom' : 'system';
+            const periodSettings = {};
+            if (mode === 'custom') {
+                row.querySelectorAll('[data-ps]').forEach(el => {
+                    const key = el.getAttribute('data-ps');
+                    const meta = shiftPsMeta.find(item => item.key === key);
+                    if (!meta) return;
+                    if (meta.type === 'checkbox') periodSettings[key] = !!el.checked;
+                    else if (meta.type === 'select') { if (el.value) periodSettings[key] = el.value; }
+                    else if (el.value !== '' && el.value !== null) periodSettings[key] = A.num(el.value);
+                });
+            }
+            return { periodSettingsMode: mode, periodSettings };
+        };
         bindRemove();
         bindConfirm();
+        bindPeriodSettings();
         modal.querySelector('#addPeriod').onclick = () => {
             const div = document.createElement('div');
             div.innerHTML = rowHtml({ name: '', startTime: '08:00', entryEndTime: '08:30', lateAllowedUntil: '11:00', exitStartTime: '12:55', endTime: '17:00' }, Date.now());
             box.appendChild(div.firstElementChild);
             bindRemove();
             bindConfirm();
+            bindPeriodSettings();
         };
         modal.querySelector('#saveShift').onclick = async () => {
             const name = modal.querySelector('#shiftName').value.trim();
@@ -1471,7 +1579,8 @@
                 graceMinutes: row.querySelector('[data-pgrace]').value === '' ? '' : A.num(row.querySelector('[data-pgrace]').value),
                 earlyGraceMinutes: row.querySelector('[data-pearly]').value === '' ? '' : A.num(row.querySelector('[data-pearly]').value),
                 absenceAfterMinutes: row.querySelector('[data-pabsence]').value === '' ? '' : A.num(row.querySelector('[data-pabsence]').value),
-                confirmRequired: !!row.querySelector('[data-pconfirm]').checked
+                confirmRequired: !!row.querySelector('[data-pconfirm]').checked,
+                ...collectPeriodSettings(row)
             }));
             if (!rows.length) return A.toast('أضف فترة واحدة على الأقل', 'error');
             for (let i = 0; i < rows.length; i += 1) {
@@ -2316,25 +2425,92 @@
     // ═══════════════════════════════════════════════════════════
     // الإجازات
     // ═══════════════════════════════════════════════════════════
-    function openLeaveRequestModal(empId, onDone) {
+    function openLeaveRequestModal(empId, onDone, request = null) {
         A.formModal({
-            title: 'طلب إجازة',
+            title: request ? 'تعديل طلب الإجازة' : 'طلب إجازة',
+            size: 'lg',
+            gridClass: 'form-grid-3',
             fields: [
                 { key: 'employeeId', label: 'الموظف', type: 'select', options: A.options.employees(), required: true },
                 { key: 'leaveTypeId', label: 'نوع الإجازة', type: 'select', options: A.options.leaves(), required: true },
                 { key: 'fromDate', label: 'من تاريخ', type: 'date', required: true },
                 { key: 'toDate', label: 'إلى تاريخ', type: 'date', required: true },
                 { key: 'dayPortion', label: 'المدة', type: 'select', options: [{ value: '1', label: 'يوم كامل' }, { value: '0.5', label: 'نصف يوم' }] },
+                { key: 'fromTime', label: 'من وقت', type: 'time' },
+                { key: 'toTime', label: 'إلى وقت', type: 'time' },
+                { type: 'html', html: '<div id="leaveHoursPreview" class="leave-hours-preview"></div>' },
                 { key: 'reason', label: 'السبب / ملاحظات', type: 'textarea', full: true }
             ],
-            values: { employeeId: empId, fromDate: A.today(), toDate: A.today(), dayPortion: '1' },
-            submitLabel: 'إرسال الطلب',
+            values: request ? {
+                employeeId: request.employeeId,
+                leaveTypeId: request.leaveTypeId,
+                fromDate: request.fromDate,
+                toDate: request.toDate,
+                dayPortion: String(request.dayPortion || 1),
+                fromTime: request.fromTime || '', toTime: request.toTime || '',
+                reason: request.reason || ''
+            } : { employeeId: empId, fromDate: A.today(), toDate: A.today(), dayPortion: '1', fromTime: '', toTime: '', reason: '' },
+            submitLabel: request ? 'حفظ التعديل وتحديث المتعلقات' : 'إرسال الطلب',
+            onOpen: (root, close, form) => {
+                const empEl = form.querySelector('[name="employeeId"]');
+                const typeEl = form.querySelector('[name="leaveTypeId"]');
+                const fromTimeEl = form.querySelector('[name="fromTime"]');
+                const toTimeEl = form.querySelector('[name="toTime"]');
+                const preview = form.querySelector('#leaveHoursPreview');
+
+                const refresh = () => {
+                    const type = (A.state.data.leaveTypes || []).find(t => t.id === (typeEl ? typeEl.value : '')) || {};
+                    const emp = empEl ? A.employeeById(empEl.value) : null;
+                    const partial = ['hours','partial_hours','time'].includes(String(type.unitMode || '').toLowerCase());
+                    const timeFields = [fromTimeEl, toTimeEl];
+                    timeFields.forEach(el => { if (el) el.closest('.field')?.classList.toggle('hidden', !partial); });
+                    if (partial && emp && !fromTimeEl.value && !toTimeEl.value) {
+                        const shift = (A.state.data.workShifts || []).find(s => s.id === emp.shiftId);
+                        const periods = shift && shift.periods ? shift.periods : [];
+                        if (periods[0]) fromTimeEl.value = periods[0].startTime || '08:00';
+                        if (periods[0]) toTimeEl.value = periods[0].endTime || '17:00';
+                    }
+                    if (!partial) {
+                        if (preview) preview.innerHTML = '';
+                        return;
+                    }
+                    const start = fromTimeEl ? fromTimeEl.value : '';
+                    const end = toTimeEl ? toTimeEl.value : '';
+                    let minutes = 0;
+                    if (start && end) {
+                        const [sh, sm] = start.split(':').map(Number);
+                        const [eh, em] = end.split(':').map(Number);
+                        let diff = (eh * 60 + em) - (sh * 60 + sm);
+                        if (diff < 0) diff += 1440;
+                        minutes = diff;
+                    }
+                    const workMinutes = emp && emp.effectivePayrollSettings && emp.effectivePayrollSettings.workMinutesPerDay
+                        ? A.num(emp.effectivePayrollSettings.workMinutesPerDay)
+                        : A.num((A.state.data.payrollSettings || {}).workMinutesPerDay, 480);
+                    const workHours = workMinutes / 60 || 8;
+                    const hours = minutes / 60;
+                    const days = workHours ? hours / workHours : 0;
+                    if (preview) preview.innerHTML = minutes
+                        ? `<div class="alert info"><div>المدة: <strong>${hours.toFixed(2)} ساعة</strong> (${A.numFmt(minutes)} دقيقة) — تقابل <strong>${days.toFixed(3)} يومًا من الدوام</strong> وفق دوام الموظف (${workHours} ساعة/يوم).</div></div>`
+                        : '<div class="small muted">اختر وقت البداية والنهاية لعرض الساعات والأيام المستهلكة.</div>';
+                };
+                if (empEl) empEl.onchange = refresh;
+                if (typeEl) typeEl.onchange = refresh;
+                if (fromTimeEl) fromTimeEl.onchange = refresh;
+                if (toTimeEl) toTimeEl.onchange = refresh;
+                refresh();
+            },
             onSubmit: async data => {
-                const result = await A.post('/leaves/requests', data);
+                const result = request
+                    ? await A.put(`/leaves/requests/${request.id}`, data)
+                    : await A.post('/leaves/requests', data);
                 A.closeModal(); A.toast(result.message); if (onDone) onDone();
             }
         });
     }
+
+    // واجهة موحّدة تُستخدم في الخدمة الذاتية وطلبات الإجازات الإدارية.
+    A.openLeaveRequestModal = openLeaveRequestModal;
 
     A.registerModule('leaves', {
         render: async view => {
@@ -2360,11 +2536,15 @@
                             { key: 'fromDate', label: 'من', render: r => A.date(r.fromDate) },
                             { key: 'toDate', label: 'إلى', render: r => A.date(r.toDate) },
                             { key: 'days', label: 'الأيام', align: 'left', render: r => A.numFmt(r.days, 1) },
+                            { key: 'deductedHours', label: 'الساعات المستهلكة', align: 'left', render: r => r.deductedHours !== undefined ? `${A.numFmt(r.deductedHours, 2)} س` : '—' },
+                            { key: 'fromTime', label: 'وقت البداية', render: r => r.fromTime || '—' },
+                            { key: 'toTime', label: 'وقت النهاية', render: r => r.toTime || '—' },
                             { key: 'status', label: 'الحالة', render: r => A.badge(r.status) },
                             { key: 'reason', label: 'السبب', render: r => h(r.reason || '—') }
                         ],
                         rows,
                         actions: r => [
+                            ...(r.status !== 'cancelled' && A.can('leaves', 'edit') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }] : []),
                             ...(r.status === 'pending' && A.can('leaves', 'edit') ? [{ title: 'اعتماد', icon: 'check', action: 'approve' }, { title: 'رفض', icon: 'xCircle', action: 'reject', class: 'btn-danger' }] : []),
                             ...(r.status === 'approved' && A.can('leaves', 'edit') ? [{ title: 'إلغاء', icon: 'x', action: 'cancel' }] : []),
                             ...(A.can('leaves', 'delete') ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
@@ -2374,6 +2554,10 @@
                 const add = document.getElementById('leaveAdd');
                 if (add) add.onclick = () => openLeaveRequestModal((A.options.employees()[0] || {}).value, renderRequests);
                 A.bindActions({
+                    edit: id => {
+                        const request = rows.find(r => r.id === id);
+                        if (request) openLeaveRequestModal(request.employeeId, renderRequests, request);
+                    },
                     approve: async id => {
                         try { const r = await A.put(`/leaves/requests/${id}/approve`); A.toast(r.message); renderRequests(); } catch (err) { A.toast(err.message, 'error'); }
                     },
@@ -2388,7 +2572,7 @@
                     },
                     del: async id => {
                         if (!(await A.confirm({ title: 'حذف الطلب', message: 'هل تريد حذف طلب الإجازة نهائيًا؟', danger: true, confirmLabel: 'حذف' }))) return;
-                        try { await A.del('/collections/leaveRequests/' + id); A.toast('تم الحذف'); renderRequests(); } catch (err) { A.toast(err.message, 'error'); }
+                        try { await A.del('/leaves/requests/' + id); A.toast('تم الحذف وتحديث الرصيد والحضور'); renderRequests(); } catch (err) { A.toast(err.message, 'error'); }
                     }
                 });
             };
@@ -2413,7 +2597,10 @@
                             { key: 'adjusted', label: 'تسويات', align: 'left', render: r => A.numFmt(r.adjusted, 1) },
                             { key: 'used', label: 'المستخدم', align: 'left', render: r => A.numFmt(r.used, 1) },
                             { key: 'converted', label: 'محوّل من التأخير', align: 'left', render: r => `<span class="badge purple">${A.numFmt(r.converted, 1)}</span>` },
-                            { key: 'balance', label: 'الرصيد', align: 'left', render: r => `<strong>${A.numFmt(r.balance, 1)}</strong>` }
+                            { key: 'entitlementHours', label: 'الرصيد بالساعات', align: 'left', render: r => A.numFmt(r.entitlementHours, 2) },
+                            { key: 'usedHours', label: 'المستهلك بالساعات', align: 'left', render: r => A.numFmt(r.usedHours, 2) },
+                            { key: 'balanceHours', label: 'المتبقي بالساعات', align: 'left', render: r => `<strong>${A.numFmt(r.balanceHours, 2)}</strong>` },
+                            { key: 'balance', label: 'الرصيد بالأيام', align: 'left', render: r => `<strong>${A.numFmt(r.balance, 1)}</strong>` }
                         ],
                         rows,
                         empty: 'لا توجد أرصدة — اضغط «استحقاق الشهر» لإنشائها'
@@ -2430,20 +2617,43 @@
                     try { const r = await A.post('/leaves/carry-over', { fromYear: y - 1, toYear: y }); A.toast(r.message); renderBalances(); } catch (err) { A.toast(err.message, 'error'); }
                 };
                 const adjust = document.getElementById('adjustBtn');
-                if (adjust) adjust.onclick = () => A.formModal({
-                    title: 'تسوية رصيد إجازات',
-                    fields: [
-                        { key: 'employeeId', label: 'الموظف', type: 'select', options: A.options.employees(), required: true },
-                        { key: 'leaveTypeId', label: 'نوع الإجازة', type: 'select', options: A.options.leaves(), required: true },
-                        { key: 'days', label: 'عدد الأيام (+ إضافة / − خصم)', type: 'number', step: '0.5', required: true },
-                        { key: 'reason', label: 'سبب التسوية', type: 'textarea', full: true }
-                    ],
-                    values: { days: 1 },
-                    onSubmit: async data => {
-                        const r = await A.post('/leaves/adjust', { ...data, year });
-                        A.closeModal(); A.toast(r.message); renderBalances();
-                    }
-                });
+                if (adjust) adjust.onclick = () => {
+                    const employeeRows = (A.state.data.employees || []).filter(e => e.status !== 'terminated');
+                    A.formModal({
+                        title: 'تسوية رصيد إجازات',
+                        size: 'lg',
+                        gridClass: 'form-grid-3',
+                        fields: [
+                            { key: 'allEmployees', label: 'نطاق التسوية', type: 'checkbox', text: 'كل الموظفين (افتراضي)', full: true },
+                            { type: 'html', html: `<div id="leaveAdjustEmployeeBox" class="leave-adjust-employee-box hidden"><div class="toolbar" style="padding:0 0 8px;border:0"><strong>اختر الموظف أو الموظفين</strong><span class="grow"></span><label class="small"><input type="checkbox" id="leaveAdjustSelectAll"> تحديد الكل</label></div><div class="leave-adjust-list">${employeeRows.map(e => `<label><input type="checkbox" name="leaveAdjustEmployee" value="${h(e.id)}"> ${h(e.name)} <span class="small muted">${h(e.employeeNumber || '')}</span></label>`).join('')}</div></div>` },
+                            { key: 'leaveTypeId', label: 'نوع الإجازة', type: 'select', options: [{ value: '', label: 'اختر نوع الإجازة' }, ...A.options.leaves()], required: true },
+                            { key: 'days', label: 'عدد الأيام (+ إضافة / − خصم)', type: 'number', step: '0.5', required: true },
+                            { key: 'reason', label: 'سبب التسوية', type: 'textarea', full: true }
+                        ],
+                        values: { allEmployees: true, leaveTypeId: '', days: 1, reason: '' },
+                        onOpen: (root, close, form) => {
+                            const allEl = form.querySelector('[name="allEmployees"]');
+                            const box = form.querySelector('#leaveAdjustEmployeeBox');
+                            const selectAll = form.querySelector('#leaveAdjustSelectAll');
+                            const refreshScope = () => {
+                                const all = allEl ? allEl.checked : true;
+                                if (box) box.classList.toggle('hidden', all);
+                            };
+                            if (allEl) allEl.onchange = refreshScope;
+                            if (selectAll) selectAll.onchange = () => {
+                                form.querySelectorAll('[name="leaveAdjustEmployee"]').forEach(el => { el.checked = selectAll.checked; });
+                            };
+                            refreshScope();
+                        },
+                        onSubmit: async (data, { form }) => {
+                            const allEmployees = !!data.allEmployees;
+                            const employeeIds = allEmployees ? [] : Array.from(form.querySelectorAll('[name="leaveAdjustEmployee"]:checked')).map(el => el.value);
+                            if (!allEmployees && !employeeIds.length) throw new Error('اختر موظفًا واحدًا أو أكثر، أو فعّل «كل الموظفين»');
+                            const r = await A.post('/leaves/adjust', { ...data, allEmployees, employeeIds, year });
+                            A.closeModal(); A.toast(r.message); renderBalances();
+                        }
+                    });
+                };
             };
 
             const renderTypes = async () => {
@@ -2553,6 +2763,10 @@
             title: type ? 'تعديل نوع إجازة' : 'نوع إجازة جديد',
             fields: [
                 { key: 'name', label: 'اسم النوع', required: true },
+                { key: 'parentLeaveTypeId', label: 'الإجازة الرئيسية (للأنواع الفرعية)', type: 'select', options: [{ value: '', label: 'لا يوجد — نوع رئيسي مستقل' }, ...(A.state.data.leaveTypes || []).filter(t => t.id !== (type ? type.id : '')).map(t => ({ value: t.id, label: t.name }))] },
+                { key: 'unitMode', label: 'وحدة الخصم', type: 'select', options: [{ value: 'full_day', label: 'يوم كامل وأجزاء يوم بالنسب' }, { value: 'partial_hours', label: 'ساعات ودقائق' }], required: true },
+                { key: 'hoursPerWorkingDay', label: 'ساعات دوام اليوم لهذا النوع', type: 'number', step: '0.25', help: 'اتركه 0 لاستخدام ساعات الدوام الفعلية للموظف', placeholder: '0 = حسب إعدادات الموظف' },
+                { key: 'deductFromParent', label: 'خصم رصيد النوع الرئيسي', type: 'checkbox', text: 'مفعّل للأنواع الفرعية' },
                 { key: 'daysPerYear', label: 'الأيام المستحقة سنويًا', type: 'number', step: '0.5', required: true },
                 { key: 'accrual', label: 'طريقة الاستحقاق', type: 'select', options: [{ value: 'monthly', label: 'شهري' }, { value: 'annual', label: 'سنوي' }, { value: 'manual', label: 'يدوي' }] },
                 { key: 'isPaid', label: 'إجازة مدفوعة', type: 'checkbox', default: true },
@@ -2564,9 +2778,11 @@
                 { key: 'color', label: 'اللون', type: 'color', default: '#0d9488' },
                 { key: 'description', label: 'الوصف', type: 'textarea', full: true }
             ],
-            values: type || { daysPerYear: 21, accrual: 'monthly', isPaid: true, isCarryOver: true, requiresApproval: true, color: '#0d9488' },
+            values: type || { parentLeaveTypeId: '', unitMode: 'full_day', hoursPerWorkingDay: 0, deductFromParent: false, daysPerYear: 21, accrual: 'monthly', isPaid: true, isCarryOver: true, requiresApproval: true, color: '#0d9488' },
             onSubmit: async data => {
                 data.daysPerYear = A.num(data.daysPerYear);
+                data.hoursPerWorkingDay = A.num(data.hoursPerWorkingDay);
+                data.deductFromParent = !!data.deductFromParent;
                 if (type) await A.put('/collections/leaveTypes/' + type.id, data);
                 else await A.post('/collections/leaveTypes', data);
                 A.closeModal(); A.toast('تم حفظ نوع الإجازة'); await A.refresh(); if (onDone) onDone();

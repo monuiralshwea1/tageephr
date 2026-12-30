@@ -336,9 +336,14 @@ button, input, select, textarea { font-family: inherit; font-size: 14px; }
 .processing-period-box .data th, .processing-period-box .data td { white-space: nowrap; }
 .period-choice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; }
 .period-choice { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--field-line); border-radius: 999px; padding: 5px 9px; font-size: 12px; cursor: pointer; }
-.period-choice input { width: 14px; height: 14px; }
-@media (max-width: 1100px) { .form-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 720px) { .form-grid-3 { grid-template-columns: 1fr; } }
+.leave-adjust-employee-box { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.leave-adjust-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 220px; overflow: auto; gap: 6px 10px; }
+.leave-adjust-list label { display: flex; align-items: center; gap: 6px; border: 1px solid var(--field-line); border-radius: 8px; padding: 7px 9px; cursor: pointer; }
+.leave-adjust-list input { width: 14px; height: 14px; }
+.leave-hours-preview { grid-column: 1 / -1; }
+.leave-hours-preview .alert { margin: 0; }
+@media (max-width: 1100px) { .form-grid-3, .leave-adjust-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .form-grid-3, .leave-adjust-list { grid-template-columns: 1fr; } }
 .field input[readonly], .field textarea[readonly] { background: var(--bg); color: var(--text); cursor: default; }
 .field.is-custom > label:first-child { color: var(--warning); }
 .field.is-custom > label:first-child::after { content: " • مخصص"; font-size: 10.5px; font-weight: 700; }

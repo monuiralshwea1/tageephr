@@ -115,6 +115,24 @@ def find_shift(state, employee):
 	return None
 
 
+def _period_settings_overrides(obj):
+	"""تخصيصات إعدادات الدوام المخزّنة على فترة الدوام (أو فترة الرواتب للتوافق الخلفي)."""
+	if not isinstance(obj, dict):
+		return {}
+	mode = str(obj.get("periodSettingsMode") or "system").strip().lower()
+	if mode != "custom":
+		return {}
+	overrides = obj.get("periodSettings")
+	return overrides if isinstance(overrides, dict) else {}
+
+
+def _period_settings_fields(obj):
+	"""حقول التخصيص التي تُنسخ مع فترة الدوام إلى محرك الحساب."""
+	overrides = _period_settings_overrides(obj)
+	return {"periodSettingsMode": "custom" if overrides else "system",
+	        "periodSettings": dict(overrides)}
+
+
 def shift_info(shift):
 	if not shift or not isinstance(shift.get("periods"), list) or not shift["periods"]:
 		return None
@@ -165,6 +183,7 @@ def shift_info(shift):
 			"graceMinutes": None if p.get("graceMinutes") in (None, "") else num(p.get("graceMinutes")),
 			"earlyGraceMinutes": None if p.get("earlyGraceMinutes") in (None, "") else num(p.get("earlyGraceMinutes")),
 			"absenceAfterMinutes": None if p.get("absenceAfterMinutes") in (None, "") else num(p.get("absenceAfterMinutes")),
+			**_period_settings_fields(p),
 		})
 	if not periods:
 		return None
@@ -221,6 +240,8 @@ def shift_periods(shift):
 			"confirmRequired": p.get("confirmRequired") is not False,
 			"graceMinutes": None if p.get("graceMinutes") in (None, "") else num(p.get("graceMinutes")),
 			"earlyGraceMinutes": None if p.get("earlyGraceMinutes") in (None, "") else num(p.get("earlyGraceMinutes")),
+			"absenceAfterMinutes": None if p.get("absenceAfterMinutes") in (None, "") else num(p.get("absenceAfterMinutes")),
+			**_period_settings_fields(p),
 		})
 	periods.sort(key=lambda x: x["start"])
 	return periods
@@ -258,14 +279,15 @@ def _period_match(times, start, end):
 
 # [تعديل 2026-12-25] period_slots: الفترة بلا بصمة أو ببصمة واحدة أصبحت غائبة
 # (الكود الأصلي كان يعتبرها «بصمة ناقصة» أو غير غائبة). التعديل موضح داخل الدالة.
-def period_slots(state, shift, times, employee=None):
+def period_slots(state, shift, times, employee=None, period=None):
 	"""توزيع بصمات اليوم على فترات الدوام: دخول/خروج/تأخير/انصراف مبكر وحالة كل فترة."""
-	settings = settings_grace(state, employee)
+	payroll_period = period
 	periods = shift_periods(shift)
 	# [إضافة 2026-12-25] هل الموظف ملزم ببصمتي الدخول والخروج؟
 	needs_punches = punches_required_for(employee)
 	slots = []
 	for index, period in enumerate(periods):
+		settings = settings_grace(state, employee, payroll_period, period)
 		grace = period["graceMinutes"] if period["graceMinutes"] is not None else settings["grace"]
 		early_grace = period["earlyGraceMinutes"] if period["earlyGraceMinutes"] is not None else settings["earlyGrace"]
 		matched = _period_match(times or [], period["start"], period.get("matchEnd") or period["end"])
@@ -310,6 +332,12 @@ def period_slots(state, shift, times, employee=None):
 			if period.get("lateAllowed") is not None and period["lateAllowed"] >= on_time:
 				late_boundary = period["lateAllowed"]
 				accept_until = late_boundary + max(0, num(grace))
+			elif period.get("absenceAfterMinutes"):
+				late_boundary = on_time + num(period["absenceAfterMinutes"])
+				accept_until = late_boundary
+			elif num(settings.get("lateAbsence")) > 0:
+				late_boundary = on_time + num(settings.get("lateAbsence"))
+				accept_until = late_boundary
 			else:
 				late_boundary = max(on_time, period["end"])
 				accept_until = late_boundary
@@ -364,15 +392,17 @@ def period_slots(state, shift, times, employee=None):
 	return slots
 
 
-def period_weights(state, period, required, confirm_required=True, employee=None):
+def period_weights(state, period, required, confirm_required=True, employee=None, payroll_period=None):
 	"""أوزان بصمات الفترة كنسبة من حصة الفترة: (دخول، خروج، تأكيد).
 
 	الافتراضي في الدوام ذي الفترتين: 0.38 دخول + 0.38 خروج + 0.24 تأكيد من حصة
 	الفترة (0.5 يوم)، أي 0.19 + 0.19 + 0.12 من اليوم. وإذا كانت الفترة لا تتطلب
 	تأكيدًا — أو كان الموظف غير ملزم ببصمة التأكيد — يُعاد توزيع وزن التأكيد على
-	الدخول والخروج (50% لكل منهما) فلا يُخصم منه شيء لأجلها.
+	الدخول والخروج (50% لكل منهما) فلا يُخصم منه شيء لأجلها. وتخصيص فترة الدوام
+	(periodSettings) يتقدم على إعدادات النظام، ويبقى تخصيص الموظف أعلى أولوية.
 	"""
-	ps = employee_payroll_settings(state, employee) if employee else _global_payroll_settings(state)
+	ps = (employee_payroll_settings(state, employee, payroll_period, period) if employee
+	      else period_payroll_settings(state, payroll_period, period))
 	if not required or not confirm_required:
 		return 0.5, 0.5, 0.0
 	w_in = max(0.0, num(ps.get("periodPunchWeightEntry"), 38)) / 100.0
@@ -405,7 +435,7 @@ def _confirm_punch(period, matched):
 	return punch, int(round(max(0, punch - end)))
 
 
-def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
+def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0, payroll_period=None, late_absence=0):
 	"""احتساب بصمات اليوم وتوزيعها على فترات الدوام، فترة فترة.
 
 	يُعيد لكل فترة: بصمة الدخول والخروج، دقائق العمل، التأخير، الانصراف المبكر،
@@ -437,25 +467,46 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 		# [تعديل 2026-12-25] كل فترة ملزمة ببصمتي الدخول والخروج إلا «الحضور الإداري»
 		required = punches_required
 		confirm_required = mode != "none" and required and employee_confirm_required(employee)
+		shift_overrides = _period_settings_overrides(period)
 		matched = _period_match(times, period["start"], period.get("matchEnd") or period["end"])
 		if not matched and len(periods) == 1 and times:
 			matched = list(times)
 		on_time = period["start"]
 		if period.get("entryEnd") is not None and period["entryEnd"] >= period["start"]:
 			on_time = period["entryEnd"]
-		grace = period["graceMinutes"] if period.get("graceMinutes") is not None else grace_min
-		grace = max(0, num(grace))
+		# أولوية السماح: تخصيص فترة الدوام ← الحقل المباشر في الفترة ← الإعداد العام/الموظف
+		if period.get("graceMinutes") is not None:
+			p_grace = period["graceMinutes"]
+		elif shift_overrides.get("gracePeriodMinutes") not in (None, ""):
+			p_grace = shift_overrides["gracePeriodMinutes"]
+		else:
+			p_grace = grace_min
+		grace = max(0, num(p_grace))
+		if period.get("earlyGraceMinutes") is not None:
+			p_early_grace = period["earlyGraceMinutes"]
+		elif shift_overrides.get("earlyDepartureGraceMinutes") not in (None, ""):
+			p_early_grace = shift_overrides["earlyDepartureGraceMinutes"]
+		else:
+			p_early_grace = early_grace
+		p_early_grace = max(0, num(p_early_grace))
+		if shift_overrides.get("lateAbsenceMinutes") not in (None, ""):
+			p_late_absence = num(shift_overrides.get("lateAbsenceMinutes"))
+		else:
+			p_late_absence = num(late_absence)
 		if period.get("lateAllowed") is not None and period["lateAllowed"] >= on_time:
 			late_boundary = period["lateAllowed"]
 			accept_until = late_boundary + grace
 		elif period.get("absenceAfterMinutes"):
 			late_boundary = on_time + num(period["absenceAfterMinutes"])
 			accept_until = late_boundary
+		elif p_late_absence > 0:
+			late_boundary = on_time + p_late_absence
+			accept_until = late_boundary
 		else:
 			# لا حد غياب مضبوط: يُقبل الدخول حتى نهاية الفترة دون اعتباره غيابًا
 			late_boundary = max(on_time, period["end"])
 			accept_until = late_boundary
-		w_in, w_out, w_conf = period_weights(state, period, required, confirm_required, employee)
+		w_in, w_out, w_conf = period_weights(state, period, required, confirm_required, employee, payroll_period)
 		# بصمة التأكيد: نافذة مستقلة (بداية/نهاية/سماح) ولا تُحسب بصمة دخول أو خروج
 		confirm_punch, confirm_late = _confirm_punch(period, matched) if confirm_required else (None, 0)
 		explicit_confirm = period.get("confirmStart") is not None and period.get("confirmEnd") is not None
@@ -482,8 +533,8 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 				factor = 0.0
 			if row["out"] is not None:
 				row["worked"] = max(0, row["out"] - row["in"])
-				if row["out"] < period["end"] - early_grace:
-					row["early"] = int(round(period["end"] - early_grace - row["out"]))
+				if row["out"] < period["end"] - p_early_grace:
+					row["early"] = int(round(period["end"] - p_early_grace - row["out"]))
 				if not row["absent"]:
 					factor += w_out
 			elif required:
@@ -522,6 +573,15 @@ def period_metrics(state, info, employee, punches, grace_min=0, early_grace=0):
 	return rows
 
 
+def payroll_period_for_day(state, day):
+	"""الفترة الزمنية التي تشمل التاريخ المحدد."""
+	day = date_only(day)
+	for period in state.get("payrollPeriods") or []:
+		if date_only(period.get("fromDate")) <= day <= date_only(period.get("toDate")):
+			return period
+	return None
+
+
 def attach_shift_periods(state, rows, frm=None, to=None):
 	"""يضيف اسم الدوام وقيم كل فترة إلى صفوف الحضور."""
 	if not rows:
@@ -539,7 +599,8 @@ def attach_shift_periods(state, rows, frm=None, to=None):
 		item["shiftId"] = shift_id
 		item["shiftName"] = shift.get("name") or ""
 		times = punch_index.get("%s|%s" % (row.get("empId"), row.get("date")), set())
-		item["shiftPeriods"] = period_slots(state, shift, times, emp)
+		payroll_period = payroll_period_for_day(state, row.get("date"))
+		item["shiftPeriods"] = period_slots(state, shift, times, emp, payroll_period)
 		# [إضافة 2026-12-28] أوقات الدوام الفعلية للعرض والمعالجة: أول حضور وآخر انصراف للفترات.
 		if item["shiftPeriods"]:
 			item["shiftCheckIn"] = str(item["shiftPeriods"][0].get("startTime") or "").strip()
@@ -586,9 +647,14 @@ def holiday_set(state):
 	return {date_only(h.get("date") if isinstance(h, dict) else h) for h in (state.get("holidays") or [])}
 
 
-def settings_grace(state, employee=None):
-	s = state.get("settings") or {}
-	ps = employee_payroll_settings(state, employee) if employee else _global_payroll_settings(state)
+def settings_grace(state, employee=None, period=None, shift_period=None):
+	if shift_period is None and employee:
+		merged = _merged_shift_period_overrides(state, employee)
+		if merged:
+			shift_period = {"periodSettingsMode": "custom", "periodSettings": merged}
+	s = period_general_settings(state, period, shift_period)
+	ps = (employee_payroll_settings(state, employee, period, shift_period) if employee
+	      else period_payroll_settings(state, period, shift_period))
 	return {
 		"grace": num(s.get("gracePeriodMinutes"), 15),
 		"earlyGrace": num(s.get("earlyDepartureGraceMinutes"), 15),
@@ -700,8 +766,9 @@ def _hhmm(minutes, wrap=False):
 # ───────────────────────── محرك الحضور ─────────────────────────
 def compute_day(state, employee, day, punch_records, options=None):
 	options = options or {}
-	emp_ps = employee_payroll_settings(state, employee)
-	g = settings_grace(state, employee)
+	payroll_period = options.get("period")
+	emp_ps = employee_payroll_settings(state, employee, payroll_period)
+	g = settings_grace(state, employee, payroll_period)
 	holidays = options.get("holidaySet") or holiday_set(state)
 	info = shift_info(find_shift(state, employee))
 	grace_min = info["first"]["graceMinutes"] if info and info["first"]["graceMinutes"] is not None else g["grace"]
@@ -828,7 +895,7 @@ def compute_day(state, employee, day, punch_records, options=None):
 		return {**base, "status": "absent", "paid": False}
 
 	# ── بصمات كل فترة على حدة (احترام «تأكيد الحضور مطلوب لهذه الفترة») ──
-	period_rows = period_metrics(state, info, employee, punches, grace_min, early_grace) if info else []
+	period_rows = period_metrics(state, info, employee, punches, grace_min, early_grace, payroll_period, g.get("lateAbsence", 0)) if info else []
 	all_open = bool(period_rows) and not any(r["required"] for r in period_rows)
 	confirm_late = sum(r.get("confirmLate") or 0 for r in period_rows)
 	confirm_missing = [r for r in period_rows if r["required"] and r.get("missingConfirm")]
@@ -999,7 +1066,8 @@ def process_attendance(state, options=None):
 		end = date_only(emp.get("terminationDate")) if emp.get("terminationDate") and date_only(emp["terminationDate"]) < to else to
 		for day in each_date(start, end):
 			punches = punch_map.get("%s|%s" % (emp["id"], day), [])
-			row = compute_day(state, emp, day, punches, {"holidaySet": holidays})
+			day_period = options.get("period") or payroll_period_for_day(state, day)
+			row = compute_day(state, emp, day, punches, {"holidaySet": holidays, "period": day_period})
 			prev = existing.get("%s|%s" % (emp["id"], day))
 			records.append(prev if prev and prev.get("locked") else row)
 
@@ -1098,18 +1166,99 @@ def leave_year(value):
 	return int(text[:4])
 
 
+def employee_work_hours(state, employee):
+	"""ساعات الدوام الفعلية للموظف بالساعات بحسب إعدادات الرواتب الفعّلة."""
+	ps = employee_payroll_settings(state, employee)
+	minutes = num(ps.get("workMinutesPerDay"), 480) or 480
+	return round2(minutes / 60.0)
+
+
+def root_leave_type(state, leave_type):
+	"""يرجع النوع الرئيسي للطلب؛ الأنواع الفرعية تستهلك رصيد نوعها الرئيسي."""
+	leave_type = leave_type or {}
+	parent_id = str(leave_type.get("parentLeaveTypeId") or "").strip()
+	if parent_id:
+		parent = next((t for t in (state.get("leaveTypes") or []) if t.get("id") == parent_id), None)
+		if parent:
+			return parent
+	return leave_type
+
+
+def leave_type_hours_per_day(state, employee, leave_type=None):
+	root = root_leave_type(state, leave_type)
+	configured_hours = num(root.get("hoursPerWorkingDay"), 0)
+	if configured_hours > 0:
+		return round2(configured_hours)
+	return employee_work_hours(state, employee)
+
+
+def leave_request_hours(state, employee, leave_type, frm, to, start_time=None, end_time=None):
+	"""تحسب ساعات الإجازة بدقة للدخول/الخروج أو الأيام الكاملة."""
+	unit_mode = str((leave_type or {}).get("unitMode") or "full_day").lower()
+	if unit_mode in ("hours", "partial_hours", "time") and start_time and end_time:
+		start = parse_time_to_minutes(start_time)
+		end = parse_time_to_minutes(end_time)
+		if start is not None and end is not None:
+			if end < start:
+				end += 1440
+			minutes = max(0, end - start)
+			return round2(minutes / 60.0), minutes
+		days = count_leave_days(state, frm, to, leave_type)
+	else:
+		days = count_leave_days(state, frm, to, leave_type)
+	return round2(num(days) * leave_type_hours_per_day(state, employee, leave_type)), int(round(num(days) * leave_type_hours_per_day(state, employee, leave_type) * 60))
+
+
+def leave_balance_hours(state, employee, leave_type, year):
+	root = root_leave_type(state, leave_type)
+	balance = ensure_balance(state, employee.get("id") if isinstance(employee, dict) else employee,
+	                         root.get("id"), year)
+	hours_per_day = leave_type_hours_per_day(state, employee, root)
+	entitlement_days = num(balance.get("entitlement"), num(root.get("daysPerYear"), 0))
+	entitlement_hours = round2(entitlement_days * hours_per_day)
+	used_hours = round2(num(balance.get("used")) * hours_per_day)
+	converted_hours = round2(num(balance.get("converted")) * hours_per_day)
+	adjusted_hours = round2(num(balance.get("adjusted")) * hours_per_day)
+	balance_hours = round2(num(balance.get("balance")) * hours_per_day)
+	return {
+		"rootLeaveTypeId": root.get("id"), "rootLeaveTypeName": root.get("name") or "",
+		"hoursPerDay": hours_per_day,
+		"entitlementHours": entitlement_hours,
+		"usedHours": used_hours,
+		"convertedHours": converted_hours,
+		"adjustedHours": adjusted_hours,
+		"balanceHours": balance_hours,
+		"usedDays": round2(used_hours / hours_per_day) if hours_per_day else 0,
+		"balanceDays": round2(balance_hours / hours_per_day) if hours_per_day else 0,
+	}
+
+
 def ensure_balance(state, employee_id, leave_type_id, year):
 	balances = state.setdefault("leaveBalances", [])
 	for rec in balances:
 		if rec.get("employeeId") == employee_id and rec.get("leaveTypeId") == leave_type_id and num(rec.get("year")) == num(year):
 			rec["balance"] = round2(num(rec.get("entitlement")) + num(rec.get("accrued")) + num(rec.get("carried")) + num(rec.get("adjusted")) - num(rec.get("used")) - num(rec.get("converted")))
+			# حقول الساعات مشتقة من ساعة الدوام ولا تخزن كرصيد مستقل؛ تُحدَّث مع الرصيد الأساسي.
+			leave_type = next((t for t in state.get("leaveTypes") or [] if t.get("id") == leave_type_id), {})
+			hours_per_day = num(leave_type.get("hoursPerWorkingDay")) or num((state.get("payrollSettings") or {}).get("workMinutesPerDay"), 480) / 60.0
+			rec["balanceHours"] = round2(num(rec.get("balance")) * hours_per_day)
+			rec["entitlementHours"] = round2(num(rec.get("entitlement")) * hours_per_day)
+			rec["usedHours"] = round2(num(rec.get("used")) * hours_per_day)
+			rec["convertedHours"] = round2(num(rec.get("converted")) * hours_per_day)
+			rec["adjustedHours"] = round2(num(rec.get("adjusted")) * hours_per_day)
+			rec["hoursPerDay"] = round2(hours_per_day)
 			return rec
 	leave_type = next((t for t in state.get("leaveTypes") or [] if t.get("id") == leave_type_id), {})
+	hours_per_day = num(leave_type.get("hoursPerWorkingDay")) or num((state.get("payrollSettings") or {}).get("workMinutesPerDay"), 480) / 60.0
+	entitlement_days = num(leave_type.get("daysPerYear"), 0)
 	rec = {
 		"id": uid("lb_"), "employeeId": employee_id, "leaveTypeId": leave_type_id, "year": year,
-		"entitlement": num(leave_type.get("daysPerYear"), 0), "accrued": 0, "used": 0,
+		"entitlement": entitlement_days, "accrued": 0, "used": 0,
 		"converted": 0, "adjusted": 0, "carried": 0,
-		"balance": num(leave_type.get("daysPerYear"), 0), "updatedAt": _now(),
+		"balance": entitlement_days, "hoursPerDay": round2(hours_per_day),
+		"entitlementHours": round2(entitlement_days * hours_per_day),
+		"usedHours": 0, "convertedHours": 0, "adjustedHours": 0,
+		"balanceHours": round2(entitlement_days * hours_per_day), "updatedAt": _now(),
 	}
 	balances.append(rec)
 	return rec
@@ -1148,16 +1297,33 @@ def approve_leave_request(state, request_id, approver=None):
 	if not leave_type:
 		raise ValueError("نوع الإجازة غير موجود")
 	policy = state.get("leavePolicy") or {}
-	available = available_leave(state, request["employeeId"], request["leaveTypeId"], request.get("fromDate"))
+	root = root_leave_type(state, leave_type)
+	employee = find_employee(state, request["employeeId"])
+	hours_per_day = leave_type_hours_per_day(state, employee, root)
 	days = num(request.get("days"), 0) or count_leave_days(state, request.get("fromDate"), request.get("toDate"), leave_type)
+	hours, minutes = leave_request_hours(state, employee, leave_type, request.get("fromDate"), request.get("toDate"),
+	                                      request.get("fromTime"), request.get("toTime"))
+	available = available_leave(state, request["employeeId"], root.get("id") or leave_type["id"], request.get("fromDate"))
+	available_hours = round2(available * hours_per_day)
 	allow_negative = policy.get("allowNegativeBalance") is True or leave_type.get("allowNegative") is True
-	if num(leave_type.get("daysPerYear")) > 0 and not allow_negative and days > available + 0.0001:
-		raise ValueError("الرصيد المتاح %s يوم فقط، والمطلوب %s يوم" % (round2(available), round2(days)))
+	if num(root.get("daysPerYear")) > 0 and not allow_negative and hours > available_hours + 0.0001:
+		raise ValueError("الرصيد المتاح %s ساعة (%s يومًا)، والمطلوب %s ساعة" % (round2(available_hours), round2(available), round2(hours)))
 
 	year = leave_year(request.get("fromDate"))
-	balance = ensure_balance(state, request["employeeId"], request["leaveTypeId"], year)
-	balance["used"] = round2(num(balance.get("used")) + days)
-	balance["balance"] = round2(num(balance.get("balance")) - days)
+	root = root_leave_type(state, leave_type)
+	hours_per_day = leave_type_hours_per_day(state, find_employee(state, request["employeeId"]), root)
+	hours, minutes = leave_request_hours(state, find_employee(state, request["employeeId"]), leave_type,
+	                                      request.get("fromDate"), request.get("toDate"),
+	                                      request.get("fromTime"), request.get("toTime"))
+	request["deductedHours"] = hours
+	request["deductedMinutes"] = minutes
+	request["rootLeaveTypeId"] = root.get("id")
+	balance = ensure_balance(state, request["employeeId"], root.get("id"), year)
+	effective_days = round2(hours / hours_per_day) if hours_per_day else days
+	balance["used"] = round2(num(balance.get("used")) + effective_days)
+	balance["usedHours"] = round2(num(balance.get("usedHours")) + hours)
+	balance["balance"] = round2(num(balance.get("balance")) - effective_days)
+	balance["balanceHours"] = round2(num(balance.get("balanceHours")) - hours)
 	balance["updatedAt"] = _now()
 
 	request.update({
@@ -1168,10 +1334,11 @@ def approve_leave_request(state, request_id, approver=None):
 		"days": days,
 	})
 	add_leave_ledger(state, {
-		"employeeId": request["employeeId"], "leaveTypeId": request["leaveTypeId"], "year": year,
-		"date": date_only(request.get("fromDate")), "type": "used", "days": -days,
-		"reference": request["id"],
-		"notes": "اعتماد إجازة من %s إلى %s" % (request.get("fromDate"), request.get("toDate")),
+		"employeeId": request["employeeId"], "leaveTypeId": root.get("id") or request["leaveTypeId"],
+		"subLeaveTypeId": request["leaveTypeId"], "year": year,
+		"date": date_only(request.get("fromDate")), "type": "used", "days": -effective_days,
+		"hours": -hours, "minutes": -minutes, "reference": request["id"],
+		"notes": "اعتماد إجازة %s من %s إلى %s — %s ساعة" % (leave_type.get("name") or "", request.get("fromDate"), request.get("toDate"), hours),
 	})
 
 	holidays = holiday_set(state)
@@ -1210,13 +1377,27 @@ def cancel_leave_request(state, request_id, user=None):
 	request.update({"status": "cancelled", "cancelledBy": user.get("name") or user.get("id") or "", "cancelledAt": _now()})
 	if was_approved:
 		days = num(request.get("days"), 0)
-		balance = ensure_balance(state, request["employeeId"], request["leaveTypeId"], leave_year(request.get("fromDate")))
-		balance["used"] = round2(max(0, num(balance.get("used")) - days))
-		balance["balance"] = round2(num(balance.get("balance")) + days)
+		leave_type = next((t for t in state.get("leaveTypes") or [] if t.get("id") == request.get("leaveTypeId")), {})
+		root = root_leave_type(state, leave_type)
+		employee = find_employee(state, request["employeeId"])
+		hours_per_day = leave_type_hours_per_day(state, employee, root)
+		hours = num(request.get("deductedHours"))
+		if hours <= 0:
+			hours = round2(num(days) * hours_per_day)
+		minutes = num(request.get("deductedMinutes"))
+		if minutes <= 0:
+			minutes = round2(hours * 60)
+		effective_days = round2(hours / hours_per_day) if hours_per_day else days
+		balance = ensure_balance(state, request["employeeId"], root.get("id") or request["leaveTypeId"], leave_year(request.get("fromDate")))
+		balance["used"] = round2(max(0, num(balance.get("used")) - effective_days))
+		balance["usedHours"] = round2(max(0, num(balance.get("usedHours")) - hours))
+		balance["balance"] = round2(num(balance.get("balance")) + effective_days)
+		balance["balanceHours"] = round2(num(balance.get("balanceHours")) + hours)
 		add_leave_ledger(state, {
-			"employeeId": request["employeeId"], "leaveTypeId": request["leaveTypeId"],
-			"year": leave_year(request.get("fromDate")), "date": today_iso(), "type": "cancel",
-			"days": days, "reference": request["id"], "notes": "إلغاء إجازة معتمدة",
+			"employeeId": request["employeeId"], "leaveTypeId": root.get("id") or request["leaveTypeId"],
+			"subLeaveTypeId": request["leaveTypeId"], "year": leave_year(request.get("fromDate")),
+			"date": today_iso(), "type": "cancel", "days": effective_days,
+			"hours": hours, "minutes": minutes, "reference": request["id"], "notes": "إلغاء إجازة معتمدة وإرجاع الساعات",
 		})
 		state["attendanceDaily"] = [d for d in state.get("attendanceDaily") or [] if d.get("leaveRequestId") != request["id"]]
 	return request
@@ -1426,9 +1607,59 @@ def _global_payroll_settings(state):
 	return {**DEFAULT_PAYROLL_SETTINGS, **((state or {}).get("payrollSettings") or {})}
 
 
-def employee_payroll_settings(state, employee):
-	"""إعدادات الرواتب الفعّالة للموظف: إعدادات النظام + تخصيصات الموظف غير الفارغة."""
+GENERAL_OVERRIDABLE_KEYS = ("gracePeriodMinutes", "earlyDepartureGraceMinutes", "lateAbsenceMinutes", "absentDeductionDays")
+
+
+def _merged_shift_period_overrides(state, employee, shift_period=None):
+	"""تخصيصات فترة دوام محددة، أو دمج تخصيصات كل فترات دوام الموظف عند الحساب على مستوى اليوم/الكشف."""
+	if shift_period is not None:
+		return _period_settings_overrides(shift_period)
+	merged = {}
+	shift = find_shift(state, employee)
+	for raw_period in (shift or {}).get("periods") or []:
+		for key, value in _period_settings_overrides(raw_period).items():
+			if value not in (None, ""):
+				merged[key] = value
+	return merged
+
+
+def period_payroll_settings(state, period=None, shift_period=None):
+	"""إعدادات الرواتب/الحضور الفعّالة: إعدادات النظام ثم تخصيصات فترة الدوام الجزئية.
+
+	يُقبل `period` أيضًا للتوافق الخلفي (فترة رواتب قديمة تحمل periodSettings).
+	"""
 	ps = _global_payroll_settings(state)
+	for source in (period, shift_period):
+		overrides = _period_settings_overrides(source)
+		for key in PAYROLL_OVERRIDABLE_KEYS:
+			if key in overrides and overrides[key] not in (None, ""):
+				ps[key] = overrides[key]
+	return ps
+
+
+def period_general_settings(state, period=None, shift_period=None):
+	"""إعدادات الحضور العامة الفعّالة: إعدادات النظام ثم تخصيصات فترة الدوام."""
+	s = dict(state.get("settings") or {})
+	for source in (period, shift_period):
+		overrides = _period_settings_overrides(source)
+		for key in GENERAL_OVERRIDABLE_KEYS:
+			if key in overrides and overrides[key] not in (None, ""):
+				s[key] = overrides[key]
+	return s
+
+
+def employee_payroll_settings(state, employee, period=None, shift_period=None):
+	"""إعدادات الرواتب الفعّالة للموظف.
+
+	الأولوية: إعدادات النظام ← تخصيص فترة الدوام ← تخصيص الموظف (payrollOverrides).
+	عند عدم تمرير فترة دوام محددة تُدمج تخصيصات فترات دوام الموظف.
+	"""
+	ps = period_payroll_settings(state, period, shift_period)
+	if shift_period is None and employee:
+		merged = _merged_shift_period_overrides(state, employee)
+		for key in PAYROLL_OVERRIDABLE_KEYS:
+			if key in merged and merged[key] not in (None, ""):
+				ps[key] = merged[key]
 	overrides = (employee or {}).get("payrollOverrides")
 	if isinstance(overrides, dict):
 		for key in PAYROLL_OVERRIDABLE_KEYS:
@@ -1658,7 +1889,7 @@ def late_deduction_amount(state, employee, minutes, minimum=None, daily_wage=Non
 
 def compute_employee_payslip(state, employee, period):
 	# [تعديل 2026-12-28] إعدادات الرواتب الفعّالة للموظف (إعدادات النظام + تخصيصات الموظف)
-	ps = employee_payroll_settings(state, employee)
+	ps = employee_payroll_settings(state, employee, period)
 	settings = state.get("settings") or {}
 	holidays = list(holiday_set(state))
 	work_days = len(working_dates(period["fromDate"], period["toDate"], holidays, settings))
@@ -1880,7 +2111,7 @@ def compute_employee_payslip(state, employee, period):
 
 def compute_payroll(state, period, options=None):
 	options = options or {}
-	process_attendance(state, {"from": period["fromDate"], "to": period["toDate"]})
+	process_attendance(state, {"from": period["fromDate"], "to": period["toDate"], "period": period})
 	employees = [e for e in state.get("employees") or [] if employee_in_period(e, period)]
 	if options.get("employeeIds"):
 		employees = [e for e in employees if e["id"] in options["employeeIds"]]
@@ -2007,16 +2238,32 @@ def eos_settlement(state, employee_id, end_date):
 	first_five = min(years, 5)
 	after_five = max(0, years - 5)
 	gratuity = round2((first_five * 0.5 * wage) + (after_five * wage))
+	annual_types = [t for t in (state.get("leaveTypes") or [])
+	                if str(t.get("leaveCategory") or "") == "annual" or "سنوي" in str(t.get("name") or "")]
+	annual_root_ids = {t.get("id") for t in annual_types if t.get("parentLeaveTypeId") in (None, "")}
 	unused_leave = sum(max(0, num(b.get("balance"))) for b in state.get("leaveBalances") or []
-	                   if b.get("employeeId") == employee_id and num(b.get("year")) == leave_year(end))
-	leave_pay = round2(unused_leave * (wage / 30.0))
+	                   if b.get("employeeId") == employee_id and num(b.get("year")) == leave_year(end)
+	                   and (b.get("leaveTypeId") in annual_root_ids or (not annual_root_ids)))
+	unused_leave_hours = 0.0
+	for b in state.get("leaveBalances") or []:
+		if b.get("employeeId") != employee_id or num(b.get("year")) != leave_year(end):
+			continue
+		if b.get("leaveTypeId") not in annual_root_ids:
+			continue
+		hours_per_day = leave_type_hours_per_day(state, emp, root_leave_type(state,
+				 next((t for t in annual_types if t.get("id") == b.get("leaveTypeId")), {})))
+		unused_leave_hours += max(0, num(b.get("balanceHours"), num(b.get("balance")) * hours_per_day))
+	work_hours = employee_work_hours(state, emp)
+	daily_wage = wage / 30.0
+	leave_pay = round2((unused_leave_hours / work_hours) * daily_wage) if work_hours else round2(unused_leave * daily_wage)
 	return {
 		"employeeId": employee_id, "employeeName": emp.get("name"), "startDate": start, "endDate": end,
 		"serviceYears": round2(years), "totalDays": total_days, "lastSalary": wage,
 		"baseSalary": round2(num(emp.get("baseSalary"))),
 		"totalSalary": employee_total_salary(state, emp, end),
 		"calculationBasis": employee_calculation_basis(emp),
-		"gratuity": gratuity, "unusedLeaveDays": round2(unused_leave), "leavePay": leave_pay,
+		"gratuity": gratuity, "unusedLeaveDays": round2(unused_leave),
+		"unusedLeaveHours": round2(unused_leave_hours), "leavePay": leave_pay,
 		"total": round2(gratuity + leave_pay),
 		"breakdown": {"firstFiveYears": round2(first_five * 0.5 * wage), "afterFiveYears": round2(after_five * wage)},
 	}
