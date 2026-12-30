@@ -33,6 +33,448 @@ CONTROL_COLLECTIONS = {"violations", "violationDegrees", "financialVariables", "
 # [إضافة 2026-12-26] الحوافز تُقرأ من الواجهة العامة للتوافق لكن لا تُكتب إلا عبر واجهة الحوافز المخصصة
 CONTROL_WRITE_COLLECTIONS = {"incentives"}
 
+# [إضافة 2026-12-30] الحذف الآمن للموظفين وتنظيف جميع السجلات المرتبطة بهم
+EMPLOYEE_ACTIVE_DELETE_MESSAGE = "لا تستطيع حذف الموظف لأنه نشط"
+EMPLOYEE_DIRECT_FIELDS = {
+	"employeeAllowances": ("employeeId",),
+	"employeeDeductions": ("employeeId",),
+	"incentives": ("employeeId",),
+	"advances": ("employeeId",),
+	"advancePayments": ("employeeId",),
+	"loans": ("employeeId",),
+	"loanPayments": ("employeeId",),
+	"insuranceRecords": ("employeeId",),
+	"employeeDocuments": ("employeeId",),
+	"contracts": ("employeeId",),
+	"payslips": ("employeeId", "employeeNumber"),
+	"salaryPayments": ("employeeId",),
+	"journalEntries": ("employeeId",),
+	"attendanceRecords": ("empId", "employeeId", "employeeNumber"),
+	"attendanceDaily": ("empId", "employeeId", "employeeNumber"),
+	"attendanceCorrections": ("empId", "employeeId"),
+	"leaveRequests": ("employeeId", "requestedById"),
+	"leaveBalances": ("employeeId",),
+	"leaveLedger": ("employeeId",),
+	"lateConversions": ("empId", "employeeId", "employeeNumber"),
+	"absences": ("empId", "employeeId", "employeeNumber"),
+	"dailyFollowUps": ("empId", "employeeId", "employeeNumber"),
+	"dailyExtras": ("empId", "employeeId", "employeeNumber"),
+	"dailyAdvances": ("empId", "employeeId", "employeeNumber"),
+	"archivedReports": ("employeeId", "empId"),
+	"sentReports": ("employeeId", "empId"),
+	"dailyWorks": ("employeeId", "employeeNumber"),
+	"tasks": ("employeeId",),
+	"taskAssignments": ("employeeId", "employeeNumber"),
+	"selfRequests": ("employeeId",),
+	"employeeTransfers": ("employeeId", "employeeNumber"),
+	"employeePromotions": ("employeeId", "employeeNumber"),
+	"eosSettlements": ("employeeId",),
+	"approvalRequests": ("employeeId", "requestedById"),
+	"selfCredentials": ("employeeId",),
+	"archiveItems": ("employeeId", "employeeNumber"),
+	"fingerprintCommands": ("employeeId", "employeeNumber"),
+	"violations": ("employeeId",),
+	"financialVariables": ("employeeId",),
+	"circulars": ("audienceEmployeeId",),
+	"notes": ("employeeId",),
+	"noteAlerts": ("employeeId",),
+	"noteMessages": ("recipientEmployeeId",),
+	"controlMessages": ("recipientEmployeeId",),
+	"notifications": ("employeeId",),
+}
+EMPLOYEE_VOUCHER_EVENTS = {
+	"payslip_accrual": "payslips",
+	"payslip_payment": "payslips",
+	"advance_disbursement": "advances",
+	"advance_payment": "advancePayments",
+	"loan_payment": "loanPayments",
+	"eos_accrual": "eosSettlements",
+}
+
+
+def _employee_value_matches(value, target_ids, target_numbers, pin_ids=None):
+	val = str(value or "").strip()
+	if not val:
+		return False
+	if val in target_ids or val in target_numbers:
+		return True
+	return bool(pin_ids and val in pin_ids)
+
+
+def _employee_attachment_names(record):
+	names = set()
+	candidates = list((record or {}).get("attachments") or [])
+	video_image = (record or {}).get("videoImage")
+	if isinstance(video_image, dict):
+		candidates.append(video_image)
+	for item in candidates:
+		if isinstance(item, dict) and item.get("storedName"):
+			names.add(str(item["storedName"]))
+	return names
+
+
+def _build_employee_cleanup_plan(state, target_ids, target_numbers=None, pin_ids=None, protect_user_ids=None):
+	"""بناء خطة حذف/تنظيف لكل ما يرتبط بموظف أو بأكثر من معرف موظف يتيم دون تعديل الحالة."""
+	target_ids = {str(v).strip() for v in (target_ids or []) if str(v or "").strip()}
+	target_numbers = {str(v).strip() for v in (target_numbers or []) if str(v or "").strip()}
+	pin_ids = {str(v).strip() for v in (pin_ids or []) if str(v or "").strip()}
+	protect_user_ids = {str(v).strip() for v in (protect_user_ids or []) if str(v or "").strip()}
+	to_delete = {}
+	removed_ids = {}
+
+	def collect(coll, predicate):
+		rows = state.get(coll)
+		if not isinstance(rows, list):
+			return []
+		idxs = to_delete.setdefault(coll, set())
+		matched = []
+		for idx, row in enumerate(rows):
+			if idx in idxs or not isinstance(row, dict):
+				continue
+			if predicate(row):
+				idxs.add(idx)
+				matched.append(row)
+		for row in matched:
+			rid = str(row.get("id") or "").strip()
+			if rid:
+				removed_ids.setdefault(coll, set()).add(rid)
+		return matched
+
+	for coll, fields in EMPLOYEE_DIRECT_FIELDS.items():
+		def direct_match(row, fields=fields):
+			for field in fields:
+				if _employee_value_matches(row.get(field), target_ids, target_numbers):
+					return True
+			return False
+		collect(coll, direct_match)
+
+	# حذف سجل الموظف نفسه (بالمعرف فقط، لا برقم الموظف)
+	collect("employees", lambda row: str(row.get("id") or "").strip() in target_ids)
+	# أوامر البصمة قد تربط الموظف عبر pin أو fingerprintId
+	collect("fingerprintCommands", lambda row: _employee_value_matches(
+		row.get("pin"), target_ids, target_numbers, pin_ids))
+
+	# المستخدمون: حذف الحسابات المرتبطة بالموظف مع حماية المستخدم الحالي وعدم حذف آخر مدير نظام
+	users = state.get("users") or []
+	active_admins = [u for u in users if isinstance(u, dict) and u.get("role") == "admin" and not u.get("disabled")]
+	row_updates = []
+	protected_user_links = []
+	def user_match(row):
+		if not _employee_value_matches(row.get("employeeId"), target_ids, target_numbers):
+			return False
+		uid = str(row.get("id") or "").strip()
+		is_last_admin = row.get("role") == "admin" and len(active_admins) <= 1
+		if uid in protect_user_ids or is_last_admin:
+			protected_user_links.append(row)
+			row_updates.append((row, "employeeId", ""))
+			return False
+		return True
+	collect("users", user_match)
+	deleted_user_ids = removed_ids.get("users", set())
+	if deleted_user_ids:
+		collect("selfCredentials", lambda row: str(row.get("userId") or "").strip() in deleted_user_ids)
+
+	# السجلات التابعة للسجلات المحذوفة (دفعات/قيود/تعليقات/رسائل)
+	slip_ids = removed_ids.get("payslips", set())
+	advance_ids = removed_ids.get("advances", set())
+	loan_ids = removed_ids.get("loans", set())
+	task_ids = removed_ids.get("tasks", set())
+	note_ids = removed_ids.get("notes", set())
+	if slip_ids:
+		collect("salaryPayments", lambda row: str(row.get("payslipId") or "").strip() in slip_ids)
+		collect("journalEntries", lambda row: str(row.get("payslipId") or "").strip() in slip_ids)
+	if advance_ids:
+		collect("advancePayments", lambda row: str(row.get("advanceId") or "").strip() in advance_ids)
+		collect("journalEntries", lambda row: str(row.get("advanceId") or "").strip() in advance_ids)
+	if loan_ids:
+		collect("loanPayments", lambda row: str(row.get("loanId") or "").strip() in loan_ids)
+	if task_ids:
+		collect("taskComments", lambda row: str(row.get("taskId") or "").strip() in task_ids)
+	if note_ids:
+		collect("noteLog", lambda row: str(row.get("noteId") or "").strip() in note_ids)
+		collect("noteMessages", lambda row: str(row.get("noteId") or "").strip() in note_ids)
+
+	# التعميمات: حذف ما يستهدف الموظف وحذف إقراراته فقط من بقية التعميمات
+	circular_rows = state.get("circulars") or []
+	collect("circulars", lambda row: _employee_value_matches(
+		row.get("audienceEmployeeId"), target_ids, target_numbers))
+	deleted_circular_idxs = to_delete.get("circulars", set())
+	ack_updates = []
+	ack_removed = 0
+	for idx, row in enumerate(circular_rows):
+		if idx in deleted_circular_idxs or not isinstance(row, dict):
+			continue
+		acks = row.get("acknowledgements")
+		if not isinstance(acks, list):
+			continue
+		kept = []
+		removed_here = 0
+		for ack in acks:
+			if isinstance(ack, dict) and (
+				_employee_value_matches(ack.get("employeeId"), target_ids, target_numbers)
+				or str(ack.get("userId") or "").strip() in deleted_user_ids
+			):
+				removed_here += 1
+			else:
+				kept.append(ack)
+		if removed_here:
+			ack_removed += removed_here
+			ack_updates.append((row, kept))
+
+	# سجلات ورسائل الملاحظات والمخالفات المرتبطة بالسجلات المحذوفة
+	control_record_ids = set()
+	for coll in ("notes", "violations", "financialVariables", "incentives", "circulars",
+	             "payslips", "advances", "loans", "eosSettlements", "selfRequests", "tasks",
+	             "leaveRequests", "advancePayments", "loanPayments", "attendanceCorrections",
+	             "salaryPayments", "archiveItems"):
+		control_record_ids |= removed_ids.get(coll, set())
+	if control_record_ids:
+		collect("controlLog", lambda row: str(row.get("recordId") or "").strip() in control_record_ids)
+		collect("controlMessages", lambda row: str(row.get("recordId") or "").strip() in control_record_ids)
+
+	# القيود المحاسبية التلقائية المرتبطة بالسجلات المحذوفة
+	removed_sources = {}
+	for event, coll in EMPLOYEE_VOUCHER_EVENTS.items():
+		removed_sources.setdefault(coll, set()).update(removed_ids.get(coll, set()))
+	removed_tokens = set()
+	for event, coll in EMPLOYEE_VOUCHER_EVENTS.items():
+		for rid in removed_sources.get(coll, set()):
+			removed_tokens.add("%s:%s" % (event, rid))
+	if removed_tokens:
+		def voucher_match(voucher):
+			source = str(voucher.get("source") or "").strip()
+			source_id = str(voucher.get("sourceId") or "").strip()
+			source_type = str(voucher.get("sourceType") or "").strip()
+			if source and (source in removed_tokens or any(source.startswith(tok) for tok in removed_tokens)):
+				return True
+			if source_id and source_id in removed_sources.get(source_type, set()):
+				if voucher.get("auto") or any(source.startswith(tok.split(":")[0] + ":") for tok in removed_tokens):
+					return True
+			return False
+		collect("vouchers", voucher_match)
+
+	# الإشعارات المرتبطة بالموظف أو بالسجلات المحذوفة (مع إبقاء إشعارات النظام الأخرى)
+	notification_tokens = {v for v in target_ids if len(v) >= 5}
+	for coll, ids in removed_ids.items():
+		if coll in ("notifications", "auditLog"):
+			continue
+		notification_tokens.update(rid for rid in ids if len(rid) >= 5)
+	def notification_match(row):
+		if _employee_value_matches(row.get("employeeId"), target_ids, target_numbers):
+			return True
+		key = str(row.get("key") or "")
+		return bool(key and any(tok in key for tok in notification_tokens))
+	collect("notifications", notification_match)
+
+	# تنظيف مراجع المدير في الفروع والأقسام وباقي الموظفين
+	manager_ref_counts = {}
+	for coll in ("branches", "departments", "employees"):
+		rows = state.get(coll) or []
+		deleted_idxs = to_delete.get(coll, set())
+		for idx, row in enumerate(rows):
+			if idx in deleted_idxs or not isinstance(row, dict):
+				continue
+			if _employee_value_matches(row.get("managerId"), target_ids, target_numbers):
+				row_updates.append((row, "managerId", ""))
+				manager_ref_counts[coll] = manager_ref_counts.get(coll, 0) + 1
+
+	# ملفات الأرشيف والمرفقات المرتبطة بالسجلات المحذوفة
+	archive_files = set()
+	note_files = set()
+	control_files = set()
+	for idx in to_delete.get("archiveItems", set()):
+		row = (state.get("archiveItems") or [])[idx]
+		stored = str((row or {}).get("storedName") or "").strip()
+		if stored:
+			archive_files.add(stored)
+	for idx in to_delete.get("notes", set()):
+		note_files |= _employee_attachment_names((state.get("notes") or [])[idx])
+	for coll in ("violations", "financialVariables", "incentives", "circulars"):
+		for idx in to_delete.get(coll, set()):
+			control_files |= _employee_attachment_names((state.get(coll) or [])[idx])
+
+	counts = {}
+	for coll, idxs in to_delete.items():
+		if idxs:
+			counts[coll] = len(idxs)
+	return {
+		"delete_indices": {coll: idxs for coll, idxs in to_delete.items() if idxs},
+		"counts": counts,
+		"removed_ids": removed_ids,
+		"row_updates": row_updates,
+		"protected_users": [str((u or {}).get("username") or (u or {}).get("name") or "") for u in protected_user_links],
+		"ack_updates": ack_updates,
+		"ack_removed": ack_removed,
+		"manager_ref_counts": manager_ref_counts,
+		"archive_files": archive_files,
+		"note_files": note_files,
+		"control_files": control_files,
+	}
+
+
+def _apply_employee_cleanup_plan(state, plan, dry_run=False):
+	if dry_run:
+		return dict(plan.get("counts") or {})
+	for coll, idxs in (plan.get("delete_indices") or {}).items():
+		rows = state.get(coll) or []
+		state[coll] = [row for idx, row in enumerate(rows) if idx not in idxs]
+	for row, field, value in plan.get("row_updates") or []:
+		if isinstance(row, dict):
+			row[field] = value
+	for row, new_acks in plan.get("ack_updates") or []:
+		if isinstance(row, dict):
+			row["acknowledgements"] = new_acks
+	return dict(plan.get("counts") or {})
+
+
+def _cleanup_employee_files(plan):
+	removed = 0
+	for stored in plan.get("archive_files") or []:
+		try:
+			if files.delete_archive_file(stored):
+				removed += 1
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "TageepHR employee cleanup archive file")
+	for stored in plan.get("note_files") or []:
+		try:
+			path = notes.attachment_path(stored)
+			if path and os.path.isfile(path):
+				os.remove(path)
+				removed += 1
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "TageepHR employee cleanup note file")
+	for stored in plan.get("control_files") or []:
+		try:
+			path = control.attachment_path(stored)
+			if path and os.path.isfile(path):
+				os.remove(path)
+				removed += 1
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "TageepHR employee cleanup control file")
+	return removed
+
+
+def _format_cleanup_counts(counts):
+	return "، ".join("%s=%s" % (coll, count) for coll, count in sorted((counts or {}).items()) if count) or "لا يوجد"
+
+
+def _delete_employee_with_cleanup(ctx, employee):
+	state = ctx.state
+	emp_id = str(employee.get("id") or "").strip()
+	emp_number = str(employee.get("employeeNumber") or "").strip()
+	target_ids = {emp_id}
+	target_numbers = {emp_number} if emp_number else set()
+	pin_ids = {str(employee.get("fingerprintId") or "").strip()} if employee.get("fingerprintId") else set()
+	plan = _build_employee_cleanup_plan(
+		state, target_ids, target_numbers, pin_ids=pin_ids,
+		protect_user_ids={str(ctx.user.get("id") or "")} if ctx.user else set())
+	backup = files.create_backup(state, auto=True)
+	backup_name = backup.get("name") or ""
+	counts = _apply_employee_cleanup_plan(state, plan)
+	engine.reapply_open_payroll_settings(state)
+	total = sum(counts.values())
+	details = (
+		"حذف نهائي للموظف %s (%s) وجميع السجلات المرتبطة به. "
+		"إجمالي السجلات المحذوفة: %s (%s). مراجع المدير المنظفة: %s. "
+		"إقرارات التعميمات المحذوفة: %s. النسخة الاحتياطية التلقائية: %s"
+		% (
+			employee.get("name") or "", emp_number or emp_id, total,
+			_format_cleanup_counts(counts), _format_cleanup_counts(plan.get("manager_ref_counts")),
+			plan.get("ack_removed") or 0, backup_name,
+		)
+	)
+	ctx.audit("delete", "employees", "employees", emp_id, details)
+	_commit(ctx)
+	files_removed = _cleanup_employee_files(plan)
+	message = (
+		"تم حذف الموظف «%s» وجميع السجلات المرتبطة به نهائيًا. "
+		"إجمالي السجلات المحذوفة: %d — النسخة الاحتياطية التلقائية: %s"
+		% (employee.get("name") or "", total, backup_name)
+	)
+	return {
+		"ok": True, "deleted": counts, "deletedCount": total,
+		"referencesCleared": plan.get("manager_ref_counts") or {},
+		"acknowledgementsRemoved": plan.get("ack_removed") or 0,
+		"filesRemoved": files_removed, "backup": backup_name,
+		"protectedUsers": plan.get("protected_users") or [],
+		"message": message,
+	}
+
+
+def _scan_orphan_employee_records(state):
+	"""العثور على معرفات موظفين غير موجودين في مجموعة الموظفين مع السجلات التي تشير إليهم."""
+	valid_ids = {
+		str(e.get("id") or "").strip()
+		for e in (state.get("employees") or [])
+		if isinstance(e, dict) and str(e.get("id") or "").strip()
+	}
+	valid_numbers = {
+		str(e.get("employeeNumber") or "").strip()
+		for e in (state.get("employees") or [])
+		if isinstance(e, dict) and str(e.get("employeeNumber") or "").strip()
+	}
+	orphans = {}
+	orphan_numbers = {}
+
+	def add_orphan(value, coll, field):
+		val = str(value or "").strip()
+		if not val:
+			return
+		entry = orphans.setdefault(val, {"id": val, "sources": []})
+		source = "%s.%s" % (coll, field)
+		if source not in entry["sources"]:
+			entry["sources"].append(source)
+
+	def invalid_identifier(val):
+		return bool(val) and val not in valid_ids and val not in valid_numbers
+
+	for coll, fields in EMPLOYEE_DIRECT_FIELDS.items():
+		primary_fields = tuple(f for f in fields if f not in ("employeeNumber", "requestedById"))
+		if not primary_fields:
+			continue
+		for row in state.get(coll) or []:
+			if not isinstance(row, dict):
+				continue
+			values = []
+			for field in primary_fields:
+				val = str(row.get(field) or "").strip()
+				if val:
+					values.append((field, val))
+			if not values:
+				continue
+			# يعتبر السجل سليمًا إذا طابق أي حقل أساسي موظفًا موجودًا
+			if any(val in valid_ids or val in valid_numbers for _, val in values):
+				continue
+			row_number = str(row.get("employeeNumber") or "").strip()
+			for field, val in values:
+				add_orphan(val, coll, field)
+				if row_number and row_number not in valid_ids and row_number not in valid_numbers:
+					orphan_numbers.setdefault(val, set()).add(row_number)
+
+	# مراجع المدير اليتيمة في الفروع والأقسام وباقي الموظفين
+	for coll, field in (("branches", "managerId"), ("departments", "managerId")):
+		for row in state.get(coll) or []:
+			if not isinstance(row, dict):
+				continue
+			val = str(row.get(field) or "").strip()
+			if invalid_identifier(val):
+				add_orphan(val, coll, field)
+	for row in state.get("employees") or []:
+		if not isinstance(row, dict):
+			continue
+		val = str(row.get("managerId") or "").strip()
+		if invalid_identifier(val):
+			add_orphan(val, "employees", "managerId")
+
+	all_orphan_numbers = set()
+	for vals in orphan_numbers.values():
+		all_orphan_numbers.update(vals)
+	return {
+		"ids": set(orphans.keys()),
+		"numbers": all_orphan_numbers,
+		"orphans": sorted(orphans.values(), key=lambda item: str(item.get("id") or "")),
+	}
+
 COLLECTION_MODULE = {
 	"employees": "employees", "employeeDocuments": "employees", "contracts": "employees",
 	"employeeTransfers": "employees", "employeePromotions": "employees",
@@ -4523,6 +4965,13 @@ def collection_delete(ctx, name, record_id):
 	if isinstance(rows, dict):
 		raise ApiError("لا يمكن الحذف من هذه المجموعة")
 	record = next((r for r in rows or [] if r.get("id") == record_id), None)
+	if name == "employees":
+		if not record:
+			raise ApiError("الموظف غير موجود", 404)
+		# [إضافة 2026-12-30] منع حذف الموظف النشط — يلزم إنهاء الخدمة أولًا
+		if str(record.get("status") or "").strip().lower() != "terminated":
+			raise ApiError(EMPLOYEE_ACTIVE_DELETE_MESSAGE)
+		return _delete_employee_with_cleanup(ctx, record)
 	if record:
 		if name == "users":
 			if record_id == ctx.user.get("id"):
@@ -4550,6 +4999,58 @@ def collection_delete(ctx, name, record_id):
 	ctx.audit("delete", module, name, record_id, "حذف سجل %s" % name)
 	_commit(ctx)
 	return {"ok": True, "message": "تم الحذف"}
+
+
+@route("POST", r"/maintenance/employees/orphans/cleanup", permission=("employees", "delete"))
+def maintenance_cleanup_orphan_employees(ctx):
+	"""تنظيف السجلات اليتيمة التي تشير إلى موظفين محذوفين سابقًا — للإدارة فقط وبنسخة احتياطية."""
+	if (ctx.user or {}).get("role") != "admin":
+		raise ApiError("هذا الإجراء متاح لمدير النظام فقط", 403)
+	dry_run = bool(ctx.body.get("dryRun"))
+	state = ctx.state
+	scan = _scan_orphan_employee_records(state)
+	orphans = scan.get("orphans") or []
+	if not orphans:
+		return {
+			"ok": True, "dryRun": dry_run, "orphans": [], "deleted": {}, "deletedCount": 0,
+			"message": "لا توجد سجلات يتيمة تشير إلى موظفين محذوفين",
+		}
+	plan = _build_employee_cleanup_plan(
+		state, scan.get("ids") or set(), scan.get("numbers") or set(),
+		protect_user_ids={str(ctx.user.get("id") or "")} if ctx.user else set())
+	counts = plan.get("counts") or {}
+	total = sum(counts.values())
+	if dry_run:
+		return {
+			"ok": True, "dryRun": True, "orphans": orphans, "deleted": counts,
+			"deletedCount": total, "referencesCleared": plan.get("manager_ref_counts") or {},
+			"acknowledgementsRemoved": plan.get("ack_removed") or 0,
+			"message": "معاينة فقط: سيُحذف %d سجلًا يتيمًا مرتبطًا بـ %d معرف موظف غير موجود" % (total, len(orphans)),
+		}
+	backup = files.create_backup(state, auto=True)
+	backup_name = backup.get("name") or ""
+	counts = _apply_employee_cleanup_plan(state, plan)
+	engine.reapply_open_payroll_settings(state)
+	details = (
+		"تنظيف السجلات اليتيمة للموظفين المحذوفين (%s). إجمالي السجلات المحذوفة: %d (%s). "
+		"مراجع المدير المنظفة: %s. إقرارات التعميمات المحذوفة: %s. النسخة الاحتياطية التلقائية: %s"
+		% (
+			"، ".join(str(o.get("id") or "") for o in orphans), total,
+			_format_cleanup_counts(counts), _format_cleanup_counts(plan.get("manager_ref_counts")),
+			plan.get("ack_removed") or 0, backup_name,
+		)
+	)
+	ctx.audit("delete", "employees", "employees", "orphans", details)
+	_commit(ctx)
+	files_removed = _cleanup_employee_files(plan)
+	return {
+		"ok": True, "dryRun": False, "orphans": orphans, "deleted": counts,
+		"deletedCount": total, "referencesCleared": plan.get("manager_ref_counts") or {},
+		"acknowledgementsRemoved": plan.get("ack_removed") or 0,
+		"filesRemoved": files_removed, "backup": backup_name,
+		"message": "تم تنظيف %d سجلًا يتيمًا مرتبطًا بـ %d معرف موظف غير موجود — النسخة الاحتياطية: %s"
+		           % (total, len(orphans), backup_name),
+	}
 
 
 def _normalize_record(name, payload, existing=None):

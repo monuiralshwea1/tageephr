@@ -1050,15 +1050,24 @@
                     </div>
                     <div>
                         <div class="card mb">
-                            <div class="card-head"><h3>فئات التقارير</h3></div>
-                            <div class="card-pad" style="display:flex;flex-direction:column;gap:5px">
-                                ${catalog.map(r => `<button class="btn" style="justify-content:flex-start;text-align:right" data-report="${r.id}">${A.icon(r.icon || 'chart')}<span style="flex:1">${h(r.name)}</span></button>`).join('')}
+                            <div class="card-head"><h3>فئات التقارير</h3><span class="small muted" id="repCatalogCount" style="margin-inline-start:auto">${A.numFmt(catalog.length)} تقرير</span></div>
+                            <!-- [إضافة 2026-12-30] عرض أول 10 تقارير مع تمرير داخلي وبحث باسم التقرير -->
+                            <div class="card-pad" style="padding-bottom:8px">
+                                <input type="search" id="repCatalogSearch" placeholder="بحث باسم التقرير..." autocomplete="off" style="width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--field-line);background:var(--card);color:var(--text);font-size:12px">
+                            </div>
+                            <div class="card-pad" id="repCatalogList" style="padding-top:0;padding-bottom:10px;max-height:420px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;scrollbar-gutter:stable">
+                                ${catalog.map(r => `<button class="btn" style="justify-content:flex-start;text-align:right;flex:0 0 auto" data-report="${r.id}" data-report-name="${h(String(r.name || '').toLowerCase())}">${A.icon(r.icon || 'chart')}<span style="flex:1">${h(r.name)}</span></button>`).join('')}
+                                <div class="small muted hidden" id="repCatalogEmpty" style="padding:6px 2px">لا توجد تقارير مطابقة للبحث</div>
                             </div>
                         </div>
                         <div class="card">
-                            <div class="card-head"><h3>القوالب المحفوظة</h3></div>
-                            <div class="card-pad" id="templatesBox">
-                                ${templates.length ? templates.map(t => `<div class="stat-line"><button class="btn btn-sm" data-template="${t.id}" style="flex:1;justify-content:flex-start">${h(t.name)}</button><button class="btn btn-sm btn-danger" data-del-template="${t.id}">${A.icon('trash')}</button></div>`).join('') : '<div class="small muted">لا توجد قوالب محفوظة</div>'}
+                            <div class="card-head"><h3>القوالب المحفوظة</h3><span class="small muted" id="repTemplatesCount" style="margin-inline-start:auto">${A.numFmt(templates.length)} قالب</span></div>
+                            <!-- [إضافة 2026-12-30] عرض أول 10 قوالب مع تمرير داخلي وبحث باسم القالب -->
+                            ${templates.length ? `<div class="card-pad" style="padding-bottom:8px">
+                                <input type="search" id="repTemplatesSearch" placeholder="بحث باسم القالب..." autocomplete="off" style="width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--field-line);background:var(--card);color:var(--text);font-size:12px">
+                            </div>` : ''}
+                            <div class="card-pad" id="templatesBox" style="${templates.length ? 'padding-top:0;' : ''}max-height:420px;overflow-y:auto;scrollbar-gutter:stable">
+                                ${templates.length ? templates.map(t => `<div class="stat-line" data-template-row data-template-name="${h(String(t.name || '').toLowerCase())}" style="flex:0 0 auto"><button class="btn btn-sm" data-template="${t.id}" style="flex:1;justify-content:flex-start">${h(t.name)}</button><button class="btn btn-sm btn-danger" data-del-template="${t.id}">${A.icon('trash')}</button></div>`).join('') + '<div class="small muted hidden" id="repTemplatesEmpty" style="padding:6px 2px">لا توجد قوالب مطابقة للبحث</div>' : '<div class="small muted">لا توجد قوالب محفوظة</div>'}
                             </div>
                         </div>
                     </div>
@@ -1071,6 +1080,70 @@
                 document.getElementById('repTitle').textContent = report ? report.name : '—';
             };
             updateDesc();
+
+            // [إضافة 2026-12-30] تمرير قائمة فئات التقارير عند أول 10 تقارير + بحث بالاسم
+            const catalogList = document.getElementById('repCatalogList');
+            const catalogSearch = document.getElementById('repCatalogSearch');
+            const catalogCount = document.getElementById('repCatalogCount');
+            const catalogEmpty = document.getElementById('repCatalogEmpty');
+            const catalogButtons = catalogList ? Array.from(catalogList.querySelectorAll('[data-report]')) : [];
+            const adjustCatalogHeight = () => {
+                if (!catalogList) return;
+                const visible = catalogButtons.filter(btn => !btn.classList.contains('hidden'));
+                if (visible.length > 10) {
+                    const top = catalogList.getBoundingClientRect().top;
+                    const tenthBottom = visible[9].getBoundingClientRect().bottom;
+                    catalogList.style.maxHeight = Math.max(140, Math.ceil(tenthBottom - top + 2)) + 'px';
+                } else {
+                    catalogList.style.maxHeight = 'none';
+                }
+            };
+            const applyCatalogSearch = () => {
+                const q = (catalogSearch ? catalogSearch.value : '').trim().toLowerCase();
+                let shown = 0;
+                catalogButtons.forEach(btn => {
+                    const match = !q || String(btn.dataset.reportName || '').includes(q);
+                    btn.classList.toggle('hidden', !match);
+                    if (match) shown += 1;
+                });
+                if (catalogEmpty) catalogEmpty.classList.toggle('hidden', shown > 0 || !q);
+                if (catalogCount) catalogCount.textContent = q ? `${A.numFmt(shown)} من ${A.numFmt(catalogButtons.length)} تقرير` : `${A.numFmt(catalogButtons.length)} تقرير`;
+                adjustCatalogHeight();
+            };
+            if (catalogSearch) catalogSearch.oninput = applyCatalogSearch;
+            applyCatalogSearch();
+
+            // [إضافة 2026-12-30] تمرير قائمة القوالب المحفوظة عند أول 10 قوالب + بحث بالاسم
+            const templatesBox = document.getElementById('templatesBox');
+            const templatesSearch = document.getElementById('repTemplatesSearch');
+            const templatesCount = document.getElementById('repTemplatesCount');
+            const templatesEmpty = document.getElementById('repTemplatesEmpty');
+            const templateRows = templatesBox ? Array.from(templatesBox.querySelectorAll('[data-template-row]')) : [];
+            const adjustTemplateHeight = () => {
+                if (!templatesBox) return;
+                const visible = templateRows.filter(row => !row.classList.contains('hidden'));
+                if (visible.length > 10) {
+                    const top = templatesBox.getBoundingClientRect().top;
+                    const tenthBottom = visible[9].getBoundingClientRect().bottom;
+                    templatesBox.style.maxHeight = Math.max(120, Math.ceil(tenthBottom - top + 2)) + 'px';
+                } else {
+                    templatesBox.style.maxHeight = 'none';
+                }
+            };
+            const applyTemplateSearch = () => {
+                const q = (templatesSearch ? templatesSearch.value : '').trim().toLowerCase();
+                let shown = 0;
+                templateRows.forEach(row => {
+                    const match = !q || String(row.dataset.templateName || '').includes(q);
+                    row.classList.toggle('hidden', !match);
+                    if (match) shown += 1;
+                });
+                if (templatesEmpty) templatesEmpty.classList.toggle('hidden', shown > 0 || !q);
+                if (templatesCount) templatesCount.textContent = q ? `${A.numFmt(shown)} من ${A.numFmt(templateRows.length)} قالب` : `${A.numFmt(templateRows.length)} قالب`;
+                adjustTemplateHeight();
+            };
+            if (templatesSearch) templatesSearch.oninput = applyTemplateSearch;
+            applyTemplateSearch();
 
             const getFilters = () => ({
                 from: document.getElementById('repFrom').value,

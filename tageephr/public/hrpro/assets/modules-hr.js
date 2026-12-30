@@ -889,8 +889,47 @@
             },
             del: async id => {
                 const emp = A.employeeById(id);
-                if (!(await A.confirm({ title: 'حذف موظف', message: `هل تريد حذف ${h(emp.name)}؟ لا يمكن التراجع.`, danger: true, confirmLabel: 'حذف' }))) return;
-                try { await A.del('/collections/employees/' + id); A.toast('تم حذف الموظف'); await A.refresh(); } catch (err) { A.toast(err.message, 'error'); }
+                if (!emp) return;
+                // [إضافة 2026-12-30] منع حذف الموظف النشط — يجب إنهاء الخدمة أولًا
+                if (emp.status !== 'terminated') {
+                    A.rawModal({
+                        title: 'لا يمكن حذف الموظف',
+                        body: `<div class="alert danger">${A.icon('alert')}<div>
+                            <strong>${h('لا تستطيع حذف الموظف لأنه نشط')}</strong>
+                            <div class="mt-sm">يجب إنهاء خدمة الموظف <strong>${h(emp.name)}</strong> أولًا (تحويل حالته إلى «منتهي الخدمة») ثم يمكن حذفه مع جميع سجلاته المرتبطة.</div>
+                        </div></div>`,
+                        footer: '<button class="btn btn-primary" data-close>حسنًا</button>'
+                    });
+                    return;
+                }
+                const ok = await A.confirm({
+                    title: 'حذف الموظف وجميع السجلات المرتبطة به',
+                    message: `<div class="alert danger">${A.icon('alert')}<div><strong>تحذير: عملية نهائية ولا يمكن التراجع عنها</strong></div></div>
+                        <p class="mt">سيتم حذف الموظف <strong>${h(emp.name)}</strong>${emp.employeeNumber ? ` (${h(emp.employeeNumber)})` : ''} نهائيًا مع <strong>جميع السجلات المرتبطة به</strong>:</p>
+                        <ul>
+                            <li>كشوف الرواتب والدفعات والقيود المحاسبية التلقائية المرتبطة بها.</li>
+                            <li>سجلات الحضور والانصراف والبصمة والتصحيحات اليومية.</li>
+                            <li>طلبات الإجازات والأرصدة والقيود المدينة والدائنة.</li>
+                            <li>البدلات والخصومات والمكافآت والسلف والقروض والمستحقات والتأمينات والمستندات والعقود.</li>
+                            <li>المهام والأعمال اليومية والتعيينات والنقل والترقيات والطلبات الذاتية.</li>
+                            <li>حساب الخدمة الذاتية وبيانات الدخول والصلاحيات المرتبطة.</li>
+                            <li>الأرشيف والمرفقات والملاحظات والمخالفات والمتغيرات المالية والتعميمات الموجهة له وإقراراته.</li>
+                            <li>الإشعارات والرسائل المرتبطة به، مع الإبقاء على سجل التدقيق وإضافة إجراء الحذف إليه.</li>
+                        </ul>
+                        <p>سيتم إنشاء <strong>نسخة احتياطية مشفرة تلقائية</strong> قبل الحذف، ثم تحديث الرواتب والفترات المفتوحة والتقارير تلقائيًا.</p>`,
+                    danger: true,
+                    confirmLabel: 'حذف الموظف نهائيًا'
+                });
+                if (!ok) return;
+                try {
+                    const result = await A.del('/collections/employees/' + encodeURIComponent(id));
+                    const counts = result.deleted || {};
+                    const total = result.deletedCount !== undefined
+                        ? result.deletedCount
+                        : Object.values(counts).reduce((sum, value) => sum + (Number(value) || 0), 0);
+                    A.toast(result.message || `تم حذف الموظف وجميع السجلات المرتبطة به (${total} سجلًا)`);
+                    await A.refresh();
+                } catch (err) { A.toast(err.message, 'error'); }
             }
         });
     }
@@ -2545,15 +2584,73 @@
             </div>`;
             const pane = document.getElementById('leavePane');
 
+            // [إضافة 2026-12-30] فلاتر واجهة الإجازات (الطلبات والأرصدة): الموظف/نوع الإجازة/الفرع + نطاق التاريخ للطلبات
+            const currentYear = new Date().getFullYear();
+            const leaveFilters = {
+                requests: { employeeId: '', leaveTypeId: '', branchId: '', from: `${currentYear}-01-01`, to: A.today() },
+                balances: { employeeId: '', leaveTypeId: '', branchId: '' }
+            };
+            const leaveEmployeeOptions = branchId => (A.state.data.employees || [])
+                .filter(e => !branchId || e.branchId === branchId)
+                .map(e => ({ value: e.id, label: `${e.employeeNumber ? e.employeeNumber + ' — ' : ''}${e.name}${e.status === 'terminated' ? ' (منتهي الخدمة)' : ''}` }));
+            const leaveCommonFiltered = (rows, f) => rows.filter(r => {
+                if (f.employeeId && r.employeeId !== f.employeeId) return false;
+                if (f.leaveTypeId && r.leaveTypeId !== f.leaveTypeId) return false;
+                if (f.branchId) {
+                    const emp = A.employeeById(r.employeeId);
+                    if (!emp || emp.branchId !== f.branchId) return false;
+                }
+                return true;
+            });
+            const leaveFilterToolbar = (prefix, f, withDates) => `
+                <select id="${prefix}Branch" title="الفرع"><option value="">كل الفروع</option>${A.options.branches().map(o => `<option value="${h(o.value)}" ${f.branchId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                <select id="${prefix}Emp" title="الموظف"><option value="">كل الموظفين</option>${leaveEmployeeOptions(f.branchId).map(o => `<option value="${h(o.value)}" ${f.employeeId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                <select id="${prefix}Type" title="نوع الإجازة"><option value="">كل أنواع الإجازات</option>${A.options.leaves().map(o => `<option value="${h(o.value)}" ${f.leaveTypeId === o.value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>
+                ${withDates ? `<label class="small muted">من تاريخ</label><input type="date" id="${prefix}From" value="${h(f.from)}" title="من تاريخ">
+                <label class="small muted">إلى تاريخ</label><input type="date" id="${prefix}To" value="${h(f.to)}" title="إلى تاريخ">` : ''}`;
+            const bindLeaveFilterToolbar = (prefix, f, apply, withDates) => {
+                const branchEl = document.getElementById(prefix + 'Branch');
+                if (branchEl) branchEl.onchange = () => {
+                    const branch = branchEl.value;
+                    const branchChanged = branch !== f.branchId;
+                    f.branchId = branch;
+                    if (branchChanged) f.employeeId = '';
+                    apply();
+                };
+                const empEl = document.getElementById(prefix + 'Emp');
+                if (empEl) empEl.onchange = () => { f.employeeId = empEl.value; apply(); };
+                const typeEl = document.getElementById(prefix + 'Type');
+                if (typeEl) typeEl.onchange = () => { f.leaveTypeId = typeEl.value; apply(); };
+                if (withDates) {
+                    const fromEl = document.getElementById(prefix + 'From');
+                    const toEl = document.getElementById(prefix + 'To');
+                    if (fromEl) fromEl.onchange = () => { f.from = fromEl.value; apply(); };
+                    if (toEl) toEl.onchange = () => { f.to = toEl.value; apply(); };
+                }
+            };
+
             const renderRequests = async () => {
+                const f = leaveFilters.requests;
                 const result = await A.get('/collections/leaveRequests');
-                const rows = (result.data || []).slice().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+                const allRows = (result.data || []).slice().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+                let rows = leaveCommonFiltered(allRows, f);
+                if (f.from || f.to) {
+                    rows = rows.filter(r => {
+                        const start = String(r.fromDate || r.createdAt || '').slice(0, 10);
+                        const end = String(r.toDate || r.fromDate || r.createdAt || '').slice(0, 10);
+                        if (!start && !end) return false;
+                        if (f.from && end && end < f.from) return false;
+                        if (f.to && start && start > f.to) return false;
+                        return true;
+                    });
+                }
                 pane.innerHTML = `
                     <div class="toolbar" style="padding:0 0 14px;border:0">
-                        <span class="small muted">${A.numFmt(rows.filter(r => r.status === 'pending').length)} طلب معلق من ${A.numFmt(rows.length)} طلب</span>
+                        ${leaveFilterToolbar('lr', f, true)}
                         <span class="grow"></span>
                         ${A.can('leaves', 'add') ? `<button class="btn btn-primary" id="leaveAdd">${A.icon('plus')} طلب إجازة</button>` : ''}
                     </div>
+                    <div class="small muted" style="padding:0 0 10px">${A.numFmt(rows.filter(r => r.status === 'pending').length)} طلب معلق من ${A.numFmt(rows.length)} طلب${rows.length !== allRows.length ? ` (عرض ${A.numFmt(rows.length)} من أصل ${A.numFmt(allRows.length)})` : ''}</div>
                     ${A.table({
                         columns: [
                             { key: 'employeeId', label: 'الموظف', render: r => `<strong>${h(A.employeeName(r.employeeId))}</strong><br><span class="small muted">${h(A.deptName((A.employeeById(r.employeeId) || {}).departmentId))}</span>` },
@@ -2576,11 +2673,12 @@
                         ],
                         empty: 'لا توجد طلبات إجازة'
                     })}`;
+                bindLeaveFilterToolbar('lr', f, renderRequests, true);
                 const add = document.getElementById('leaveAdd');
                 if (add) add.onclick = () => openLeaveRequestModal((A.options.employees()[0] || {}).value, renderRequests);
                 A.bindActions({
                     edit: id => {
-                        const request = rows.find(r => r.id === id);
+                        const request = allRows.find(r => r.id === id);
                         if (request) openLeaveRequestModal(request.employeeId, renderRequests, request);
                     },
                     approve: async id => {
@@ -2604,14 +2702,17 @@
 
             const renderBalances = async () => {
                 const year = new Date().getFullYear();
+                const f = leaveFilters.balances;
                 const result = await A.get('/leaves/balances?year=' + year);
-                const rows = result.data || [];
+                const allRows = result.data || [];
+                const rows = leaveCommonFiltered(allRows, f);
                 pane.innerHTML = `
                     <div class="toolbar" style="padding:0 0 14px;border:0">
-                        <span class="small muted">سنة ${year} — رصيد = الاستحقاق + المتراكم + المرحّل ± التسويات − المستخدم − المحوّل</span>
+                        ${leaveFilterToolbar('lb', f, false)}
                         <span class="grow"></span>
                         ${A.can('leaves', 'edit') ? `<button class="btn" id="accrualBtn">${A.icon('refresh')} استحقاق الشهر</button><button class="btn" id="carryBtn">${A.icon('exchange')} ترحيل سنوي</button><button class="btn btn-primary" id="adjustBtn">${A.icon('edit')} تسوية رصيد</button>` : ''}
                     </div>
+                    <div class="small muted" style="padding:0 0 10px">سنة ${year} — رصيد = الاستحقاق + المتراكم + المرحّل ± التسويات − المستخدم − المحوّل${rows.length !== allRows.length ? ` — عرض ${A.numFmt(rows.length)} من أصل ${A.numFmt(allRows.length)} رصيد` : ` — ${A.numFmt(allRows.length)} رصيد`}</div>
                     ${A.table({
                         columns: [
                             { key: 'employeeName', label: 'الموظف', render: r => `<strong>${h(r.employeeName)}</strong><br><span class="small muted">${h(r.employeeNumber || '')}</span>` },
@@ -2628,8 +2729,9 @@
                             { key: 'balance', label: 'الرصيد بالأيام', align: 'left', render: r => `<strong>${A.numFmt(r.balance, 1)}</strong>` }
                         ],
                         rows,
-                        empty: 'لا توجد أرصدة — اضغط «استحقاق الشهر» لإنشائها'
+                        empty: 'لا توجد أرصدة مطابقة للفلاتر — اضغط «استحقاق الشهر» لإنشائها'
                     })}`;
+                bindLeaveFilterToolbar('lb', f, renderBalances, false);
                 const accrue = document.getElementById('accrualBtn');
                 if (accrue) accrue.onclick = async () => {
                     const now = new Date();
