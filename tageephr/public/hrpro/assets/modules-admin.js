@@ -1379,7 +1379,8 @@
                     </div>
                     ${A.table({
                         columns: [
-                            { key: 'name', label: 'المستخدم', render: u => `<div class="employee-cell"><div class="avatar">${h(A.initials(u.name))}</div><div><strong>${h(u.name)}</strong><small>${h(u.username || '')}</small></div></div>` },
+                            // [تعديل 2026-12-30] إظهار وسم «حساب افتراضي محمي» للمدير administrator
+                            { key: 'name', label: 'المستخدم', render: u => `<div class="employee-cell"><div class="avatar">${h(A.initials(u.name))}</div><div><strong>${h(u.name)}</strong>${u.protected ? ` ${A.badge('info', 'حساب افتراضي محمي')}` : ''}<small>${h(u.username || '')}</small></div></div>` },
                             { key: 'role', label: 'الدور', render: u => A.badge('info', (roles[u.role] || {}).label || u.role) },
                             { key: 'branchId', label: 'الفرع', render: u => u.branchId ? h(A.branchName(u.branchId)) : 'كل الفروع' },
                             { key: 'employeeId', label: 'الموظف المرتبط', render: u => u.employeeId ? h(A.employeeName(u.employeeId)) : '—' },
@@ -1389,7 +1390,8 @@
                             { key: 'disabled', label: 'الحالة', render: u => A.badge(u.disabled ? 'rejected' : 'active', u.disabled ? 'موقوف' : 'نشط') }
                         ],
                         rows,
-                        actions: u => [
+                        // [تعديل 2026-12-30] حساب المدير الافتراضي المحمي بلا أزرار تعديل أو إعادة تعيين أو حذف
+                        actions: u => u.protected ? [] : [
                             ...(A.can('users', 'edit', 'list') ? [{ title: 'تعديل', icon: 'edit', action: 'edit' }, { title: 'إعادة تعيين كلمة المرور', icon: 'key', action: 'reset' }] : []),
                             ...(A.can('users', 'delete', 'list') && u.id !== (A.state.user || {}).id ? [{ title: 'حذف', icon: 'trash', action: 'del', class: 'btn-danger' }] : [])
                         ],
@@ -1423,9 +1425,14 @@
                     } catch (err) { A.toast(err.message, 'error'); }
                 };
                 A.bindActions({
-                    edit: id => userForm(rows.find(u => u.id === id), renderUsers),
+                    edit: id => {
+                        const user = rows.find(u => u.id === id);
+                        if (!user || user.protected) return A.toast('حساب المدير الافتراضي محمي ولا يمكن تعديله', 'error');
+                        userForm(user, renderUsers);
+                    },
                     reset: id => {
                         const user = rows.find(u => u.id === id);
+                        if (!user || user.protected) return A.toast('حساب المدير الافتراضي محمي ولا يمكن تغيير كلمة مروره', 'error');
                         A.formModal({
                             title: `إعادة تعيين كلمة مرور — ${user.name}`,
                             fields: [{ key: 'password', label: 'كلمة المرور الجديدة', type: 'password', required: true, full: true, help: 'سيُطلب من المستخدم تغييرها عند أول دخول' }],
@@ -1436,6 +1443,8 @@
                         });
                     },
                     del: async id => {
+                        const target = rows.find(u => u.id === id);
+                        if (!target || target.protected) return A.toast('حساب المدير الافتراضي محمي ولا يمكن حذفه', 'error');
                         if (!(await A.confirm({ title: 'حذف مستخدم', message: 'هل تريد حذف هذا المستخدم نهائيًا؟', danger: true, confirmLabel: 'حذف' }))) return;
                         try { await A.del('/collections/users/' + id); A.toast('تم الحذف'); renderUsers(); } catch (err) { A.toast(err.message, 'error'); }
                     }

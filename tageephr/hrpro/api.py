@@ -25,6 +25,8 @@ MAX_ATTEMPTS = 6
 LOCK_WINDOW = 15 * 60
 PROTECTED_COLLECTIONS = {"auditLog", "notifications"}
 SERVER_ONLY = {"auditLog"}
+# [إضافة 2026-12-30] حساب المدير الافتراضي administrator محمي من التعديل أو الحذف أو تغيير كلمة المرور
+BUILTIN_ADMIN_PROTECTED_MESSAGE = "حساب المدير الافتراضي administrator محمي ولا يمكن تعديله أو حذفه أو تغيير كلمة مروره أو اسم المستخدم"
 # [إضافة 2026-12-26] مجموعات نافذة الملاحظات — تُدار فقط عبر واجهة الملاحظات المخصصة
 NOTES_COLLECTIONS = {"notes", "noteTypes", "noteLog", "noteMessages", "noteAlerts"}
 # [إضافة 2026-12-26] مجموعات المخالفات والمتغيرات المالية والتعميمات وأنواع الحوافز
@@ -694,6 +696,9 @@ def sanitize_user(user):
 	copy = {k: v for k, v in user.items() if k not in ("password", "passwordHash", "twoFactorSecret")}
 	copy["permissions"] = user_permissions(user)
 	copy["roleLabel"] = (ROLE_PRESETS.get(user.get("role")) or {}).get("label") or user.get("role")
+	# [إضافة 2026-12-30] وسم حساب المدير الافتراضي المحمي للواجهة
+	if store.is_builtin_admin(user):
+		copy["protected"] = True
 	return copy
 
 
@@ -858,10 +863,14 @@ def auth_login(ctx):
 	key = _attempt_key(username)
 	if _is_locked(key):
 		raise ApiError("تم إيقاف المحاولات مؤقتًا. أعد المحاولة بعد 15 دقيقة", 429)
+	# [تعديل 2026-12-30] تفضيل مطابقة اسم الدخول أولًا حتى لا يتعارض مع اسم أو بريد مستخدم آخر
+	needle = str(username).strip().lower()
 	user = next((u for u in ctx.state.get("users") or []
-	             if str(u.get("username") or "").lower() == str(username).lower()
-	             or str(u.get("name") or "").lower() == str(username).lower()
-	             or str(u.get("email") or "").lower() == str(username).lower()), None)
+	             if str(u.get("username") or "").strip().lower() == needle), None)
+	if not user:
+		user = next((u for u in ctx.state.get("users") or []
+		             if str(u.get("name") or "").strip().lower() == needle
+		             or str(u.get("email") or "").strip().lower() == needle), None)
 	if not user or user.get("disabled"):
 		_register_failure(key)
 		# [إضافة 2026-12-28] تدقيق محاولات الدخول بمستخدم غير موجود أو حساب معطل
@@ -915,6 +924,9 @@ def auth_me(ctx):
 @route("POST", r"/auth/change-password")
 def auth_change_password(ctx):
 	user = ctx.user
+	# [إضافة 2026-12-30] منع تغيير كلمة مرور حساب المدير الافتراضي المحمي
+	if store.is_builtin_admin(user):
+		raise ApiError(BUILTIN_ADMIN_PROTECTED_MESSAGE, 403)
 	if not verify_password(ctx.body.get("currentPassword") or "", user.get("passwordHash") or user.get("password")):
 		raise ApiError("كلمة المرور الحالية غير صحيحة")
 	issues = password_issues(ctx.body.get("newPassword"), user.get("username"))
@@ -4365,6 +4377,9 @@ def users_reset_password(ctx, user_id):
 	user = next((u for u in ctx.state.get("users") or [] if u.get("id") == user_id), None)
 	if not user:
 		raise ApiError("المستخدم غير موجود", 404)
+	# [إضافة 2026-12-30] منع إعادة تعيين كلمة مرور حساب المدير الافتراضي المحمي
+	if store.is_builtin_admin(user):
+		raise ApiError(BUILTIN_ADMIN_PROTECTED_MESSAGE, 403)
 	issues = password_issues(ctx.body.get("password"), user.get("username"))
 	if issues:
 		raise ApiError(" — ".join(issues))
@@ -4883,6 +4898,9 @@ def collection_create(ctx, name):
 	if name in SERVER_ONLY:
 		raise ApiError("هذه المجموعة للنظام فقط", 403)
 	payload = _normalize_record(name, ctx.body)
+	# [إضافة 2026-12-30] منع إنشاء مستخدم آخر بمعرف حساب المدير الافتراضي المحمي
+	if name == "users" and payload.get("id") == store.BUILTIN_ADMIN_ID:
+		raise ApiError(BUILTIN_ADMIN_PROTECTED_MESSAGE, 403)
 	if not payload.get("id"):
 		payload["id"] = uid("%s_" % name[:2])
 	payload.setdefault("createdAt", engine._now())
@@ -4927,6 +4945,9 @@ def collection_update(ctx, name, record_id):
 			_commit(ctx)
 			return {"data": ctx.state[name], "message": "تم الحفظ"}
 		raise ApiError("السجل غير موجود", 404)
+	# [إضافة 2026-12-30] منع تعديل حساب المدير الافتراضي المحمي
+	if name == "users" and store.is_builtin_admin(record):
+		raise ApiError(BUILTIN_ADMIN_PROTECTED_MESSAGE, 403)
 	payload = _normalize_record(name, ctx.body, record)
 	payload["id"] = record_id
 	payload["updatedAt"] = engine._now()
@@ -4974,6 +4995,9 @@ def collection_delete(ctx, name, record_id):
 		return _delete_employee_with_cleanup(ctx, record)
 	if record:
 		if name == "users":
+			# [إضافة 2026-12-30] منع حذف حساب المدير الافتراضي المحمي
+			if store.is_builtin_admin(record):
+				raise ApiError(BUILTIN_ADMIN_PROTECTED_MESSAGE, 403)
 			if record_id == ctx.user.get("id"):
 				raise ApiError("لا يمكنك حذف حسابك الحالي")
 			admins = [u for u in (ctx.state.get("users") or []) if u.get("role") == "admin" and not u.get("disabled")]
@@ -5060,6 +5084,9 @@ def _normalize_record(name, payload, existing=None):
 	copy_payload.pop("__proto__", None)
 	copy_payload.pop("__v", None)
 	if name == "users":
+		# [إضافة 2026-12-30] منع تزوير وسم الحماية من بيانات العميل
+		copy_payload.pop("builtInAdmin", None)
+		copy_payload.pop("protected", None)
 		if copy_payload.get("password"):
 			issues = password_issues(copy_payload["password"], copy_payload.get("username"))
 			if issues:
@@ -5177,6 +5204,9 @@ def _validate_record(state, name, record, existing_id=None):
 			raise ApiError("اسم المستخدم مطلوب")
 		if not record.get("username"):
 			raise ApiError("اسم الدخول مطلوب")
+		# [إضافة 2026-12-30] اسم الدخول administrator محجوز للمدير الافتراضي المحمي
+		if str(record["username"]).strip().lower() == store.BUILTIN_ADMIN_USERNAME:
+			raise ApiError("اسم الدخول administrator محجوز للمدير الافتراضي المحمي", 403)
 		dup = next((u for u in state.get("users") or []
 		            if str(u.get("username") or "").lower() == str(record["username"]).lower() and u.get("id") != existing_id), None)
 		if dup:

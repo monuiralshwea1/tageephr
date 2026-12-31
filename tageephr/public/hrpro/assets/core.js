@@ -2181,10 +2181,12 @@
                     <div><span>الدور</span><strong>${escapeHtml(user.roleLabel || user.role)}</strong></div>
                     <div><span>الفرع</span><strong>${escapeHtml(App.branchName(user.branchId))}</strong></div>
                     <div><span>آخر دخول</span><strong>${user.lastLoginAt ? App.dateTime(user.lastLoginAt) : '—'}</strong></div>
+                    ${user.protected ? '<div><span>الحماية</span><strong>حساب افتراضي محمي — لا يمكن تغيير كلمة المرور أو اسم المستخدم</strong></div>' : ''}
                 </div>`,
-                footer: `<button class="btn" id="accountPassword">${App.icon('key')} تغيير كلمة المرور</button><button class="btn btn-danger" id="accountLogout">${App.icon('logout')} تسجيل الخروج</button>`
+                footer: `${user.protected ? '' : `<button class="btn" id="accountPassword">${App.icon('key')} تغيير كلمة المرور</button>`}<button class="btn btn-danger" id="accountLogout">${App.icon('logout')} تسجيل الخروج</button>`
             });
-            document.getElementById('accountPassword').onclick = () => { App.closeModal(); App.showChangePassword(); };
+            const accountPassword = document.getElementById('accountPassword');
+            if (accountPassword) accountPassword.onclick = () => { App.closeModal(); App.showChangePassword(); };
             document.getElementById('accountLogout').onclick = async () => { App.closeModal(); await App.logout(); };
         });
         document.getElementById('globalSearch').addEventListener('keydown', e => {
